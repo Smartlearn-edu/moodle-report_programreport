@@ -24,15 +24,12 @@
 
 namespace report_programreport\event;
 
-defined('MOODLE_INTERNAL') || die();
-
 use core\event\base;
 
 /**
  * Event class for report_programreport viewed.
  */
 class report_viewed extends base {
-
     /**
      * Initialise the event data.
      */
@@ -71,5 +68,18 @@ class report_viewed extends base {
             $params['program'] = $this->other['programkey'];
         }
         return new \moodle_url('/report/programreport/index.php', $params);
+    }
+
+    /**
+     * Validate custom event data.
+     *
+     * @return void
+     */
+    protected function validate_data(): void {
+        parent::validate_data();
+
+        if (isset($this->other['programkey']) && !is_string($this->other['programkey'])) {
+            throw new \coding_exception('The \'programkey\' value in \'other\' must be a string.');
+        }
     }
 }

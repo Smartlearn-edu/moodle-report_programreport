@@ -22,22 +22,26 @@
  * @license     https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-defined('MOODLE_INTERNAL') || die();
-
 /**
  * Serves the report logo file from stored files.
  *
- * @param stdClass $course course settings object
- * @param stdClass $cm course module object
- * @param context $context context object
- * @param string $filearea file area
- * @param array $args extra arguments
- * @param bool $forcedownload whether or not force download
- * @param array $options additional options affecting the file serving
- * @return bool false if file not found, does not return if found - just send the file
+ * @param stdClass $course Course settings object.
+ * @param stdClass $cm Course module object.
+ * @param context $context Context object.
+ * @param string $filearea File area.
+ * @param array $args Extra arguments.
+ * @param bool $forcedownload Whether or not to force download.
+ * @param array $options Additional options affecting file serving.
+ * @return bool False if file not found or unauthorized, otherwise sends the file.
  */
 function report_programreport_pluginfile($course, $cm, $context, $filearea, $args, $forcedownload, array $options = []) {
+    require_login();
+
     if ($context->contextlevel != CONTEXT_SYSTEM) {
+        return false;
+    }
+
+    if (!has_capability('report/programreport:view', $context)) {
         return false;
     }
 

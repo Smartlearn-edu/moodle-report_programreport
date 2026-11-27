@@ -25,7 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'report_programreport';
-$plugin->version   = 2026111004;
-$plugin->requires  = 2022112800; // Moodle 4.1+ (LTS).
+$plugin->version   = 2026112603;
+$plugin->requires  = 2024100700; // Moodle 4.5 LTS / 5.x.
+$plugin->supported = [405, 502];
 $plugin->maturity  = MATURITY_STABLE;
-$plugin->release   = 'v1.0.0';
+$plugin->release   = 'v1.0.1-free';

@@ -24,10 +24,11 @@
 
 require_once(__DIR__ . '/../../config.php');
 
-use report_programreport\program_helper;
-use report_programreport\matrix_builder;
-use report_programreport\exporter;
+use report_programreport\event\report_exported;
 use report_programreport\event\report_viewed;
+use report_programreport\exporter;
+use report_programreport\matrix_builder;
+use report_programreport\program_helper;
 
 require_login();
 
@@ -39,7 +40,8 @@ $PAGE->set_url('/report/programreport/index.php');
 
 $programkey = optional_param('program', '', PARAM_ALPHANUMEXT);
 $page = optional_param('page', 0, PARAM_INT);
-$perpage = optional_param('perpage', 50, PARAM_INT);
+$rawperpage = optional_param('perpage', 50, PARAM_INT);
+$perpage = in_array($rawperpage, matrix_builder::ALLOWED_PERPAGE, true) ? $rawperpage : 50;
 $search = optional_param('search', '', PARAM_TEXT);
 $statusfilter = optional_param('status', 'all', PARAM_ALPHA);
 $action = optional_param('action', '', PARAM_ALPHANUMEXT);
@@ -52,8 +54,14 @@ if (empty($programkey)) {
     }
 }
 
-// Fetch all available programs.
+// Fetch all available active programs.
 $availableprograms = program_helper::get_all_accessible_programs();
+
+// Reject stale or archived program keys and clear invalid preference.
+if (!empty($programkey) && !isset($availableprograms[$programkey])) {
+    $programkey = '';
+    unset_user_preference('report_programreport_lastprogram');
+}
 
 // If still empty and only one program exists, automatically select it.
 if (empty($programkey) && count($availableprograms) === 1) {
@@ -71,29 +79,41 @@ $builder = new matrix_builder($programkey, $page, $perpage, $search, $statusfilt
 
 // Handle export actions immediately before rendering layout.
 if (!empty($action) && !empty($programkey)) {
-    $event = report_viewed::create([
-        'context' => $systemcontext,
-        'other' => ['programkey' => $programkey, 'action' => $action],
-    ]);
-    $event->trigger();
+    $exportmap = [
+        'export_excel' => 'excel',
+        'exportexcel' => 'excel',
+        'export_csv' => 'csv',
+        'exportcsv' => 'csv',
+        'export_pdf' => 'pdf',
+        'exportpdf' => 'pdf',
+    ];
 
-    switch ($action) {
-        case 'export_excel':
-        case 'exportexcel':
+    if (isset($exportmap[$action])) {
+        require_sesskey();
+        $exportformat = $exportmap[$action];
+        $rows = $builder->get_filtered_student_rows();
+
+        $event = report_exported::create([
+            'context' => $systemcontext,
+            'other' => [
+                'programkey' => $programkey,
+                'format' => $exportformat,
+                'rowcount' => count($rows),
+            ],
+        ]);
+        $event->trigger();
+
+        if ($exportformat === 'excel') {
             exporter::export_excel($builder);
-            break;
-        case 'export_csv':
-        case 'exportcsv':
+        } else if ($exportformat === 'csv') {
             exporter::export_csv($builder);
-            break;
-        case 'export_pdf':
-        case 'exportpdf':
+        } else if ($exportformat === 'pdf') {
             exporter::export_pdf($builder);
-            break;
+        }
     }
 }
 
-// Standard Web Page Setup.
+// Standard web page setup.
 $baseurl = new moodle_url('/report/programreport/index.php', [
     'program' => $programkey,
     'perpage' => $perpage,
@@ -106,6 +126,7 @@ $PAGE->set_context($systemcontext);
 $PAGE->set_title(get_string('pluginname', 'report_programreport'));
 $PAGE->set_heading(get_string('pluginname', 'report_programreport'));
 $PAGE->set_pagelayout('report');
+$PAGE->requires->js_call_amd('report_programreport/matrix', 'init');
 
 // Trigger view event.
 $event = report_viewed::create([
@@ -131,14 +152,33 @@ $pagedstudents = $builder->get_paged_student_rows();
 $coursestats = $builder->get_course_stats();
 $pagination = $builder->get_pagination($baseurl);
 
-// URLs for export buttons.
-$exportexcelurl = new moodle_url($baseurl, ['action' => 'export_excel']);
-$exportcsvurl = new moodle_url($baseurl, ['action' => 'export_csv']);
-$exportpdfurl = new moodle_url($baseurl, ['action' => 'export_pdf']);
+// Build scoped CSS custom properties from configured branding colors.
+$colors = matrix_builder::get_color_settings();
+$brandingparts = [
+    '--pr-primary: ' . $colors['header_primary'],
+    '--pr-secondary: ' . $colors['header_secondary'],
+    '--pr-completed: ' . $colors['grade_excellent'],
+    '--pr-completed-text: ' . matrix_builder::get_contrast_text_color($colors['grade_excellent']),
+    '--pr-passed: ' . $colors['grade_good'],
+    '--pr-passed-text: ' . matrix_builder::get_contrast_text_color($colors['grade_good']),
+    '--pr-inprogress: ' . $colors['grade_pass'],
+    '--pr-inprogress-text: ' . matrix_builder::get_contrast_text_color($colors['grade_pass']),
+    '--pr-failed: ' . $colors['grade_fail'],
+    '--pr-failed-text: ' . matrix_builder::get_contrast_text_color($colors['grade_fail']),
+];
+$brandingstyle = implode('; ', $brandingparts) . ';';
+
+// URLs for export buttons protected by sesskey.
+$exportexcelurl = new moodle_url($baseurl, ['action' => 'export_excel', 'sesskey' => sesskey()]);
+$exportcsvurl = new moodle_url($baseurl, ['action' => 'export_csv', 'sesskey' => sesskey()]);
+$exportpdfurl = new moodle_url($baseurl, ['action' => 'export_pdf', 'sesskey' => sesskey()]);
 $reseturl = new moodle_url('/report/programreport/index.php', ['program' => $programkey]);
 
 $templatedata = [
     'pluginname' => get_string('pluginname', 'report_programreport'),
+    'sitename' => format_string($SITE->fullname, true, ['context' => $systemcontext]),
+    'branding_style' => $brandingstyle,
+    'logo_url' => exporter::get_report_logo_url(50),
     'has_programs' => !empty($availableprograms),
     'programs_options' => $programsoptions,
     'has_selected_program' => !empty($programkey) && ($programinfo !== null),
@@ -165,7 +205,6 @@ $templatedata = [
     'has_students' => !empty($pagedstudents),
     'course_stats' => $coursestats,
     'pagination' => $pagination,
-    'logo_html' => exporter::get_report_logo_html(180, 50),
 ];
 
 echo $OUTPUT->header();

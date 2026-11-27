@@ -27,16 +27,17 @@ defined('MOODLE_INTERNAL') || die();
 $string['pluginname'] = 'Program Report';
 $string['programreport:view'] = 'View Program Report';
 $string['programreport:viewall'] = 'View all programs in Program Report';
-$string['privacy:metadata'] = 'The Program Report plugin does not store any personal data. It generates analytical matrix reports dynamically from existing core course and grade records.';
+$string['privacy:metadata:preference:lastprogram'] = 'Stores the key of the last academic program viewed by the user for convenience on next visit.';
 
 // General & Navigation.
 $string['selectprogram'] = 'Select Program';
 $string['selectprogram_help'] = 'Choose an academic program from Open LMS Programs or MuTMS Programs to display the complete student-by-course matrix report.';
 $string['noprogramsfound'] = 'No active academic programs found. Please ensure that Open LMS Programs (enrol_programs) or MuTMS Programs (tool_muprog) are installed and configured with programs.';
 $string['noprogramselected'] = 'Please select an academic program from the dropdown above to view the matrix report.';
-$string['nostudentsinprogram'] = 'No students are currently allocated or enrolled in this program.';
+$string['nostudentsinprogram'] = 'No students match the current selection or are allocated to this program.';
 $string['nocoursesinprogram'] = 'No courses have been configured in this program\'s curriculum sequence.';
 $string['eventreportviewed'] = 'Program report viewed';
+$string['eventreportexported'] = 'Program report exported';
 
 // KPI Metrics.
 $string['kpi_totalstudents'] = 'Total Students';
@@ -54,7 +55,7 @@ $string['filter_status'] = 'Status';
 $string['perpage'] = 'Per page';
 $string['all'] = 'All';
 $string['filter_button'] = 'Apply Filters';
-$string['reset_filters'] = 'Reset';
+$string['reset_filters'] = 'Reset filters';
 
 // Table Columns & Data.
 $string['student'] = 'Student';
@@ -66,47 +67,58 @@ $string['progstatus'] = 'Program Status';
 $string['courseaverages'] = 'Course Averages';
 $string['passrate'] = 'Pass Rate';
 $string['completedcount'] = 'Completed Count';
+$string['showingstudents'] = 'Showing {$a->from}–{$a->to} of {$a->total} students';
+$string['filteredcount'] = 'Filtered: {$a->filtered} of {$a->total} students';
+$string['passrate_tooltip'] = '{$a->passed} passed out of {$a->graded} graded ({$a->enrolled} enrolled)';
+
+// Pagination Accessibility.
+$string['pagination_aria'] = 'Program matrix pagination';
+$string['pagination_first'] = 'First page';
+$string['pagination_previous'] = 'Previous page';
+$string['pagination_next'] = 'Next page';
+$string['pagination_last'] = 'Last page';
 
 // Status labels & badges.
 $string['status_completed'] = 'Completed';
 $string['status_inprogress'] = 'In Progress';
-$string['status_in_progress'] = 'In Progress';
 $string['status_notstarted'] = 'Not Started';
-$string['status_not_started'] = 'Not Started';
 $string['status_passed'] = 'Passed';
 $string['status_failed'] = 'Failed';
 $string['status_notenrolled'] = 'Not Enrolled';
-$string['status_not_enrolled'] = 'Not Enrolled';
 
 // Exports.
 $string['export'] = 'Export';
 $string['export_excel'] = 'Export to Excel (.xlsx)';
 $string['export_csv'] = 'Export to CSV';
 $string['export_pdf'] = 'Export to PDF (Landscape)';
+$string['exportmeta_generated'] = 'Generated: {$a}';
 
 // Tooltips & Links.
 $string['viewstudentreport'] = 'View student grade report';
 $string['viewcourse'] = 'View course';
 $string['gradeitemdetails'] = 'Score: {$a->rawgrade} / {$a->rawgrademax} (Pass: {$a->gradepass})';
+$string['scalegradeitemdetails'] = 'Scale grade: {$a->scalevalue} (Pass: {$a->gradepass})';
 $string['completedon'] = 'Completed on {$a}';
 $string['sticky_columns_hint'] = 'Scroll horizontally to view all courses. The student column remains pinned.';
 
 // Admin Settings.
 $string['brandingsettings'] = 'Branding & Logo Settings';
-$string['brandingsettingsdesc'] = 'Upload your organization logo and choose theme colors for report headers, cards, and export files.';
+$string['brandingsettingsdesc'] = 'Upload your organization logo and choose theme colors for report headers, badges, and export files.';
+$string['inheritstudentgradesbranding'] = 'Inherit branding from Student Course Grades';
+$string['inheritstudentgradesbrandingdesc'] = 'When enabled, use the logo and color settings configured in report_studentgrades when available before falling back to Program Report settings.';
 $string['reportlogo'] = 'Report Header Logo';
-$string['reportlogodesc'] = 'Upload an image logo (PNG, JPG, SVG) to appear in the web header, Excel banner, and PDF exports.';
+$string['reportlogodesc'] = 'Upload a raster image logo (PNG, JPG, GIF) to appear in the web header and PDF exports.';
 $string['colorsettings'] = 'Color Palette Settings';
-$string['colorsettingsdesc'] = 'Customize brand and performance indicator colors.';
+$string['colorsettingsdesc'] = 'Customize brand and status badge colors across web views, Excel, and PDF exports.';
 $string['headerprimarycolor'] = 'Header Primary Color';
-$string['headerprimarycolordesc'] = 'Primary brand color for report headers, badges, and export titles.';
+$string['headerprimarycolordesc'] = 'Primary brand color for report headers, accents, and export tables.';
 $string['headersecondarycolor'] = 'Header Secondary Color';
-$string['headersecondarycolordesc'] = 'Secondary gradient accent color.';
-$string['gradeexcellentcolor'] = 'Excellent Grade Color (≥ 85%)';
-$string['gradeexcellentcolordesc'] = 'Badge color for distinction grade achievements.';
-$string['gradegoodcolor'] = 'Good Grade Color (≥ 70%)';
-$string['gradegoodcolordesc'] = 'Badge color for above-average grade achievements.';
-$string['gradepasscolor'] = 'Pass Grade Color (≥ 50%)';
-$string['gradepasscolordesc'] = 'Badge color for passing grade achievements.';
-$string['gradefailcolor'] = 'Fail Grade Color (< 50%)';
-$string['gradefailcolordesc'] = 'Badge color for failing grade achievements.';
+$string['headersecondarycolordesc'] = 'Secondary accent color used in branded exports and highlights.';
+$string['gradeexcellentcolor'] = 'Completed Status Color';
+$string['gradeexcellentcolordesc'] = 'Badge color for courses completed by the student.';
+$string['gradegoodcolor'] = 'Passed Status Color';
+$string['gradegoodcolordesc'] = 'Badge color for courses where the passing grade has been met.';
+$string['gradepasscolor'] = 'In Progress Status Color';
+$string['gradepasscolordesc'] = 'Badge color for active enrolled courses still in progress.';
+$string['gradefailcolor'] = 'Failed Status Color';
+$string['gradefailcolordesc'] = 'Badge color for courses below the configured passing grade.';

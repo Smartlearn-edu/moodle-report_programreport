@@ -26,20 +26,35 @@
 
 namespace report_programreport;
 
-defined('MOODLE_INTERNAL') || die();
-
 use stdClass;
 
 /**
  * Helper class for retrieving programs, sequences, and allocated users.
  */
 class program_helper {
+    /** @var bool|null Cached existence check for enrol_programs. */
+    private static ?bool $hasenrolprograms = null;
 
-    /** @var bool|null Cached existence check for enrol_programs */
-    private static $hasenrolprograms = null;
+    /** @var bool|null Cached existence check for tool_muprog. */
+    private static ?bool $hasmuprog = null;
 
-    /** @var bool|null Cached existence check for tool_muprog */
-    private static $hasmuprog = null;
+    /** @var array<string, array<int>> Cached program course IDs keyed by composite program key. */
+    private static array $coursecache = [];
+
+    /** @var array<string, array<int>> Cached program user IDs keyed by composite program key. */
+    private static array $usercache = [];
+
+    /**
+     * Reset all internal static caches (primarily for unit tests).
+     *
+     * @return void
+     */
+    public static function reset_caches(): void {
+        self::$hasenrolprograms = null;
+        self::$hasmuprog = null;
+        self::$coursecache = [];
+        self::$usercache = [];
+    }
 
     /**
      * Check if enrol_programs plugin tables are available.
@@ -98,12 +113,16 @@ class program_helper {
         }
 
         $programs = [];
-
         $syscontext = \context_system::instance();
 
         // 1. Open LMS Programs.
         if (self::has_enrol_programs()) {
-            $records = $DB->get_records('enrol_programs_programs', ['archived' => 0], 'fullname ASC', 'id, fullname, idnumber');
+            $records = $DB->get_records(
+                'enrol_programs_programs',
+                ['archived' => 0],
+                'fullname ASC',
+                'id, fullname, idnumber'
+            );
             foreach ($records as $rec) {
                 $key = 'programs_' . $rec->id;
                 $programs[$key] = (object)[
@@ -118,7 +137,12 @@ class program_helper {
 
         // 2. MuTMS Programs.
         if (self::has_muprog()) {
-            $records = $DB->get_records('tool_muprog_program', ['archived' => 0], 'fullname ASC', 'id, fullname, idnumber');
+            $records = $DB->get_records(
+                'tool_muprog_program',
+                ['archived' => 0],
+                'fullname ASC',
+                'id, fullname, idnumber'
+            );
             foreach ($records as $rec) {
                 $key = 'muprog_' . $rec->id;
                 $programs[$key] = (object)[
@@ -143,12 +167,25 @@ class program_helper {
     private static function get_enrol_programs_course_ids_in_sequence(int $programid): array {
         global $DB;
 
-        // 1. Attempt tree-based sequence using enrol_programs content classes if available.
-        if (class_exists('\enrol_programs\local\content\top')) {
+        $records = $DB->get_records('enrol_programs_items', ['programid' => $programid], 'id ASC');
+        if (empty($records)) {
+            return [];
+        }
+
+        $topitem = null;
+        foreach ($records as $r) {
+            if (!empty($r->topitem)) {
+                $topitem = $r;
+                break;
+            }
+        }
+
+        // 1. Attempt tree-based sequence using enrol_programs content classes when a top item exists.
+        if ($topitem !== null && class_exists('\enrol_programs\local\content\top')) {
             try {
                 $top = \enrol_programs\local\content\top::load($programid);
                 $courseids = [];
-                $collect = function($item) use (&$collect, &$courseids) {
+                $collect = function ($item) use (&$collect, &$courseids) {
                     if ($item instanceof \enrol_programs\local\content\course) {
                         $cid = (int)$item->get_courseid();
                         if ($cid > 0) {
@@ -166,28 +203,17 @@ class program_helper {
                     return array_values(array_unique(array_filter($courseids)));
                 }
             } catch (\Throwable $e) {
-                // If top item is missing or tree invalid, fall back to direct DB parsing below.
+                // Fall back cleanly to direct DB sequence traversal below.
+                $courseids = [];
             }
         }
 
         // 2. Direct sequence parser from enrol_programs_items table.
-        $records = $DB->get_records('enrol_programs_items', ['programid' => $programid], 'id ASC');
-        if (empty($records)) {
-            return [];
-        }
-
-        $topitem = null;
-        foreach ($records as $r) {
-            if (!empty($r->topitem)) {
-                $topitem = $r;
-                break;
-            }
-        }
 
         $courseids = [];
         $visited = [];
 
-        $traverse = function($item) use (&$traverse, &$records, &$courseids, &$visited) {
+        $traverse = function ($item) use (&$traverse, &$records, &$courseids, &$visited) {
             if (isset($visited[$item->id])) {
                 return;
             }
@@ -248,7 +274,7 @@ class program_helper {
         $courseids = [];
         $visited = [];
 
-        $traverse = function($item) use (&$traverse, &$records, &$courseids, &$visited) {
+        $traverse = function ($item) use (&$traverse, &$records, &$courseids, &$visited) {
             if (isset($visited[$item->id])) {
                 return;
             }
@@ -291,9 +317,8 @@ class program_helper {
      * @return array Array of integer course IDs in program sequence.
      */
     public static function get_program_courses(string $programkey): array {
-        static $cache = [];
-        if (isset($cache[$programkey])) {
-            return $cache[$programkey];
+        if (isset(self::$coursecache[$programkey])) {
+            return self::$coursecache[$programkey];
         }
 
         global $DB;
@@ -352,12 +377,12 @@ class program_helper {
         }
 
         $result = array_values(array_unique(array_filter(array_map('intval', $courseids))));
-        $cache[$programkey] = $result;
+        self::$coursecache[$programkey] = $result;
         return $result;
     }
 
     /**
-     * Retrieve course records in the given sequence order.
+     * Retrieve course records in the given sequence order with preloaded contexts.
      *
      * @param array $courseids Array of integer course IDs.
      * @return array Array of course stdClass records ordered exactly as $courseids.
@@ -370,14 +395,25 @@ class program_helper {
         }
 
         [$insql, $inparams] = $DB->get_in_or_equal($courseids, SQL_PARAMS_NAMED, 'cid');
-        $records = $DB->get_records_select('course', "id $insql", $inparams, '', 'id, fullname, shortname, idnumber');
+        $ctxfields = \context_helper::get_preload_record_columns_sql('ctx');
+        $sql = "SELECT c.id, c.fullname, c.shortname, c.idnumber, {$ctxfields}
+                  FROM {course} c
+             LEFT JOIN {context} ctx ON ctx.instanceid = c.id AND ctx.contextlevel = :ctxlevel
+                 WHERE c.id {$insql}";
+        $inparams['ctxlevel'] = CONTEXT_COURSE;
+        $records = $DB->get_records_sql($sql, $inparams);
 
         $ordered = [];
         $syscontext = \context_system::instance();
         foreach ($courseids as $cid) {
             if (isset($records[$cid])) {
                 $c = $records[$cid];
-                $ccontext = \context_course::instance($cid, IGNORE_MISSING) ?: $syscontext;
+                if (!empty($c->ctxid)) {
+                    \context_helper::preload_from_record($c);
+                    $ccontext = \context_course::instance($cid, IGNORE_MISSING) ?: $syscontext;
+                } else {
+                    $ccontext = $syscontext;
+                }
                 $c->fullname = format_string($c->fullname, true, ['context' => $ccontext, 'escape' => false]);
                 $c->shortname = format_string($c->shortname, true, ['context' => $ccontext, 'escape' => false]);
                 $ordered[] = $c;
@@ -394,9 +430,8 @@ class program_helper {
      * @return array Array of integer user IDs.
      */
     public static function get_program_user_ids(string $programkey): array {
-        static $cache = [];
-        if (isset($cache[$programkey])) {
-            return $cache[$programkey];
+        if (isset(self::$usercache[$programkey])) {
+            return self::$usercache[$programkey];
         }
 
         global $DB;
@@ -459,7 +494,7 @@ class program_helper {
         }
 
         $result = array_values(array_unique(array_filter(array_map('intval', $userids))));
-        $cache[$programkey] = $result;
+        self::$usercache[$programkey] = $result;
         return $result;
     }
 
@@ -500,7 +535,7 @@ class program_helper {
     }
 
     /**
-     * Get details of a single program by its composite key.
+     * Get details of a single active (non-archived) program by its composite key.
      *
      * @param string $programkey
      * @return stdClass|null
@@ -526,7 +561,7 @@ class program_helper {
         $syscontext = \context_system::instance();
 
         if ($type === 'programs' && self::has_enrol_programs()) {
-            $rec = $DB->get_record('enrol_programs_programs', ['id' => $id]);
+            $rec = $DB->get_record('enrol_programs_programs', ['id' => $id, 'archived' => 0]);
             if ($rec) {
                 return (object)[
                     'key' => $programkey,
@@ -537,7 +572,7 @@ class program_helper {
                 ];
             }
         } else if ($type === 'muprog' && self::has_muprog()) {
-            $rec = $DB->get_record('tool_muprog_program', ['id' => $id]);
+            $rec = $DB->get_record('tool_muprog_program', ['id' => $id, 'archived' => 0]);
             if ($rec) {
                 return (object)[
                     'key' => $programkey,

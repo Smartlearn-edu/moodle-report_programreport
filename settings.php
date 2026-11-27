@@ -32,13 +32,20 @@ if ($ADMIN->fulltree) {
         get_string('brandingsettingsdesc', 'report_programreport')
     ));
 
+    $settings->add(new admin_setting_configcheckbox(
+        'report_programreport/inherit_studentgrades_branding',
+        get_string('inheritstudentgradesbranding', 'report_programreport'),
+        get_string('inheritstudentgradesbrandingdesc', 'report_programreport'),
+        0
+    ));
+
     $settings->add(new admin_setting_configstoredfile(
         'report_programreport/report_logo',
         get_string('reportlogo', 'report_programreport'),
         get_string('reportlogodesc', 'report_programreport'),
         'report_logo',
         0,
-        ['maxfiles' => 1, 'accepted_types' => ['.jpg', '.jpeg', '.png', '.gif', '.svg']]
+        ['maxfiles' => 1, 'accepted_types' => ['.png', '.jpg', '.jpeg', '.gif']]
     ));
 
     // 2. Color Palette Settings.
@@ -74,7 +81,7 @@ if ($ADMIN->fulltree) {
         'report_programreport/grade_good_color',
         get_string('gradegoodcolor', 'report_programreport'),
         get_string('gradegoodcolordesc', 'report_programreport'),
-        '#17a2b8'
+        '#0f766e'
     ));
 
     $settings->add(new admin_setting_configcolourpicker(

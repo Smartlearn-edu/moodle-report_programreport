@@ -1,0 +1,9 @@
+# Normalize line endings.
+* text=auto
+
+# Exclude development, planning, and CI files from release archives.
+MASTER_PLAN.md export-ignore
+programreport_implementation_plan.md export-ignore
+plans/ export-ignore
+.github/ export-ignore
+.gitattributes export-ignore

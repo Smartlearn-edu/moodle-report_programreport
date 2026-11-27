@@ -24,24 +24,47 @@
 
 namespace report_programreport\privacy;
 
-defined('MOODLE_INTERNAL') || die();
-
-use core_privacy\local\metadata\null_provider;
+use core_privacy\local\metadata\collection;
+use core_privacy\local\metadata\provider as metadata_provider;
+use core_privacy\local\request\user_preference_provider;
+use core_privacy\local\request\writer;
 
 /**
  * Privacy provider implementation for report_programreport.
  *
- * This plugin does not store any personal data. It generates analytical
- * matrix reports on-the-fly from existing core course and grade records.
+ * Declares and exports the user preference storing the last selected program.
  */
-class provider implements null_provider {
+class provider implements metadata_provider, user_preference_provider {
+    /**
+     * Describe personal data stored by report_programreport.
+     *
+     * @param collection $collection The metadata collection to populate.
+     * @return collection
+     */
+    public static function get_metadata(collection $collection): collection {
+        $collection->add_user_preference(
+            'report_programreport_lastprogram',
+            'privacy:metadata:preference:lastprogram'
+        );
+
+        return $collection;
+    }
 
     /**
-     * Get the reason why this plugin does not store personal data.
+     * Export user preferences stored by report_programreport.
      *
-     * @return string
+     * @param int $userid The user ID to export preferences for.
+     * @return void
      */
-    public static function get_reason(): string {
-        return 'privacy:metadata';
+    public static function export_user_preferences(int $userid): void {
+        $lastprogram = get_user_preferences('report_programreport_lastprogram', null, $userid);
+        if ($lastprogram !== null) {
+            writer::export_user_preference(
+                'report_programreport',
+                'report_programreport_lastprogram',
+                $lastprogram,
+                get_string('privacy:metadata:preference:lastprogram', 'report_programreport')
+            );
+        }
     }
 }

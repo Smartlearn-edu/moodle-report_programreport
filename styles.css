@@ -1,8 +1,8 @@
 /**
  * CSS stylesheet for report_programreport.
  *
- * Implements sticky columns, responsive matrix scrolling, branding custom properties,
- * theme-adaptive light/dark surface tokens, RTL rules, and print styles.
+ * Implements dual-sticky columns/headers, responsive matrix scrolling, branding custom properties,
+ * theme-adaptive light/dark surface tokens, RTL rules, AJAX search dropdown, and print styles.
  *
  * @package     report_programreport
  * @copyright   2026 Mohammad Nabil <mohammad@smartlearn.education>
@@ -55,6 +55,44 @@ body.dark-mode .report-programreport-wrapper {
     border-color: var(--pr-primary, #6f42c1);
 }
 
+/* AJAX Curriculum Search Dropdown */
+.pr-program-search-box {
+    min-width: 210px;
+}
+
+.pr-program-search-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    min-width: 290px;
+    max-height: 280px;
+    overflow-y: auto;
+    z-index: 1050;
+    background-color: var(--pr-surface-bg);
+    color: var(--pr-text-color);
+    border-color: var(--pr-border-strong) !important;
+}
+
+.pr-program-search-dropdown .pr-search-item {
+    color: var(--pr-text-color);
+    border-bottom: 1px solid var(--pr-border-color);
+}
+
+.pr-program-search-dropdown .pr-search-item:last-child {
+    border-bottom: 0;
+}
+
+.pr-program-search-dropdown .pr-search-item:hover,
+.pr-program-search-dropdown .pr-search-item:focus {
+    background-color: var(--pr-surface-alt);
+    color: var(--pr-primary, #6f42c1);
+}
+
+.pr-program-search-dropdown .pr-search-empty {
+    color: var(--pr-text-muted);
+}
+
 /* KPI Cards */
 .report-programreport-kpis .kpi-card {
     border-radius: 12px;
@@ -92,14 +130,19 @@ body.dark-mode .report-programreport-wrapper {
     background-color: var(--pr-surface-bg);
 }
 
-/* Matrix Table Container & Scrolling */
+/* Matrix Table Container & Dual-Sticky Viewport */
 .report-programreport-matrix-wrapper {
     border: 1px solid var(--pr-border-color);
     border-radius: 10px;
-    overflow-x: auto;
+    overflow: hidden;
     background-color: var(--pr-surface-bg);
     color: var(--pr-text-color);
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+
+.report-programreport-scrollbox {
+    max-height: 72vh;
+    overflow: auto;
 }
 
 .report-programreport-table {
@@ -121,8 +164,24 @@ body.dark-mode .report-programreport-wrapper {
     border-color: var(--pr-border-color);
 }
 
+.report-programreport-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+}
+
 .report-programreport-table .text-muted {
     color: var(--pr-text-muted) !important;
+}
+
+/* Sortable Header Links */
+.report-programreport-table .pr-sort-link {
+    color: var(--pr-text-color);
+}
+
+.report-programreport-table .pr-sort-link:hover,
+.report-programreport-table .pr-sort-link.is-active {
+    color: var(--pr-primary, #6f42c1);
 }
 
 /* Sticky First Column (Student Details) */
@@ -146,7 +205,8 @@ body.dark-mode .report-programreport-wrapper {
 }
 
 .report-programreport-table thead th.col-sticky-student {
-    z-index: 5;
+    z-index: 6;
+    top: 0;
     background-color: var(--pr-surface-alt);
     border-bottom: 2px solid var(--pr-border-strong);
 }
@@ -270,13 +330,20 @@ body.dark-mode .report-programreport-table .grade-badge.badge-notenrolled {
         --pr-text-muted: #64748b;
     }
 
+    .report-programreport-scrollbox {
+        max-height: none !important;
+        overflow: visible !important;
+    }
+
     .report-programreport-header-card .btn-group,
     .report-programreport-header-card form,
     .report-programreport-filterbar,
+    .pr-program-search-box,
     .pagination {
         display: none !important;
     }
 
+    .report-programreport-table thead th,
     .report-programreport-table th.col-sticky-student,
     .report-programreport-table td.col-sticky-student {
         position: static !important;

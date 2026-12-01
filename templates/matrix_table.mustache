@@ -17,30 +17,47 @@
 {{!
     @template report_programreport/matrix_table
 
-    Matrix table partial displaying students and sequential curriculum courses.
+    Matrix table partial displaying students and sequential curriculum courses with dual-sticky sorting.
 }}
 
 <div class="report-programreport-matrix-wrapper mb-4">
-    <div class="table-responsive">
+    <div class="table-responsive report-programreport-scrollbox">
         <table class="table report-programreport-table table-bordered table-hover align-middle mb-0">
             <thead>
                 <tr>
                     <th class="col-sticky-student align-middle text-start py-3 px-3">
-                        <div class="fw-bold">{{#str}}student, report_programreport{{/str}}</div>
+                        <a href="{{{sort_student_url}}}" class="pr-sort-link fw-bold text-decoration-none d-inline-flex align-items-center gap-1 {{#sort_student_active}}is-active{{/sort_student_active}}">
+                            <span>{{#str}}student, report_programreport{{/str}}</span>
+                            <i class="fa-solid {{sort_student_icon}} small" aria-hidden="true"></i>
+                        </a>
                     </th>
                     {{#courses}}
-                    <th class="text-center align-middle course-col-header py-3 px-2" style="min-width: 140px; max-width: 180px;">
-                        <a href="{{{config.wwwroot}}}/course/view.php?id={{id}}" target="_blank" class="fw-bold text-decoration-none course-link" title="{{fullname}}">
-                            {{shortname}}
-                        </a>
+                    <th class="text-center align-middle course-col-header py-3 px-2" style="min-width: 150px; max-width: 190px;">
+                        <div class="d-flex align-items-center justify-content-center gap-1">
+                            <a href="{{{config.wwwroot}}}/course/view.php?id={{id}}" target="_blank" class="fw-bold text-decoration-none course-link" title="{{fullname}}">
+                                {{shortname}}
+                            </a>
+                            <a href="{{{sort_url}}}"
+                               class="pr-sort-link px-1 text-decoration-none {{#sort_active}}is-active{{/sort_active}}"
+                               title="{{#str}}sortby, report_programreport, {{shortname}}{{/str}}"
+                               aria-label="{{#str}}sortby, report_programreport, {{shortname}}{{/str}}">
+                                <i class="fa-solid {{sort_icon}} small" aria-hidden="true"></i>
+                            </a>
+                        </div>
                         <div class="small text-muted text-truncate" title="{{fullname}}">{{fullname}}</div>
                     </th>
                     {{/courses}}
-                    <th class="text-center align-middle col-summary-header py-3 px-2" style="min-width: 110px;">
-                        <div class="fw-bold">{{#str}}completedcourses, report_programreport{{/str}}</div>
+                    <th class="text-center align-middle col-summary-header py-3 px-2" style="min-width: 115px;">
+                        <a href="{{{sort_completed_url}}}" class="pr-sort-link fw-bold text-decoration-none d-inline-flex align-items-center gap-1 {{#sort_completed_active}}is-active{{/sort_completed_active}}">
+                            <span>{{#str}}completedcourses, report_programreport{{/str}}</span>
+                            <i class="fa-solid {{sort_completed_icon}} small" aria-hidden="true"></i>
+                        </a>
                     </th>
-                    <th class="text-center align-middle col-summary-header py-3 px-2" style="min-width: 120px;">
-                        <div class="fw-bold">{{#str}}progavg, report_programreport{{/str}}</div>
+                    <th class="text-center align-middle col-summary-header py-3 px-2" style="min-width: 125px;">
+                        <a href="{{{sort_avg_url}}}" class="pr-sort-link fw-bold text-decoration-none d-inline-flex align-items-center gap-1 {{#sort_avg_active}}is-active{{/sort_avg_active}}">
+                            <span>{{#str}}progavg, report_programreport{{/str}}</span>
+                            <i class="fa-solid {{sort_avg_icon}} small" aria-hidden="true"></i>
+                        </a>
                     </th>
                     <th class="text-center align-middle col-summary-header py-3 px-2" style="min-width: 130px;">
                         <div class="fw-bold">{{#str}}progstatus, report_programreport{{/str}}</div>

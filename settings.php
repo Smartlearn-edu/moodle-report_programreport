@@ -97,6 +97,35 @@ if ($ADMIN->fulltree) {
         get_string('gradefailcolordesc', 'report_programreport'),
         '#dc3545'
     ));
+
+    // 3. Course Category Mode Settings.
+    $settings->add(new admin_setting_heading(
+        'report_programreport/categoryheading',
+        get_string('categorysettings', 'report_programreport'),
+        get_string('categorysettingsdesc', 'report_programreport')
+    ));
+
+    $settings->add(new admin_setting_configcheckbox(
+        'report_programreport/enable_categories',
+        get_string('enablecategories', 'report_programreport'),
+        get_string('enablecategoriesdesc', 'report_programreport'),
+        1
+    ));
+
+    $settings->add(new admin_setting_configcheckbox(
+        'report_programreport/include_subcategories',
+        get_string('includesubcategories', 'report_programreport'),
+        get_string('includesubcategoriesdesc', 'report_programreport'),
+        1
+    ));
+
+    $settings->add(new admin_setting_configtext(
+        'report_programreport/max_category_courses',
+        get_string('maxcategorycourses', 'report_programreport'),
+        get_string('maxcategorycoursesdesc', 'report_programreport'),
+        '30',
+        PARAM_INT
+    ));
 }
 
 // Register external report page under Site administration -> Reports.

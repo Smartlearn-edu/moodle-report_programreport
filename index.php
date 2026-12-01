@@ -44,6 +44,10 @@ $rawperpage = optional_param('perpage', 50, PARAM_INT);
 $perpage = in_array($rawperpage, matrix_builder::ALLOWED_PERPAGE, true) ? $rawperpage : 50;
 $search = optional_param('search', '', PARAM_TEXT);
 $statusfilter = optional_param('status', 'all', PARAM_ALPHA);
+$cohortid = optional_param('cohort', 0, PARAM_INT);
+$groupname = optional_param('group', '', PARAM_TEXT);
+$sort = optional_param('sort', 'name', PARAM_ALPHANUMEXT);
+$dir = optional_param('dir', 'asc', PARAM_ALPHA);
 $action = optional_param('action', '', PARAM_ALPHANUMEXT);
 
 // Remember and restore last selected program preference.
@@ -54,7 +58,7 @@ if (empty($programkey)) {
     }
 }
 
-// Fetch all available active programs.
+// Fetch all available active programs and course categories.
 $availableprograms = program_helper::get_all_accessible_programs();
 
 // Reject stale or archived program keys and clear invalid preference.
@@ -63,19 +67,44 @@ if (!empty($programkey) && !isset($availableprograms[$programkey])) {
     unset_user_preference('report_programreport_lastprogram');
 }
 
-// If still empty and only one program exists, automatically select it.
+// If still empty and only one item exists, automatically select it.
 if (empty($programkey) && count($availableprograms) === 1) {
     $firstprog = reset($availableprograms);
     $programkey = $firstprog->key;
 }
 
-// Persist current program choice if valid.
+// Persist current curriculum choice if valid.
 if (!empty($programkey) && isset($availableprograms[$programkey])) {
     set_user_preference('report_programreport_lastprogram', $programkey);
 }
 
 // Build matrix data.
-$builder = new matrix_builder($programkey, $page, $perpage, $search, $statusfilter);
+$builder = new matrix_builder(
+    $programkey,
+    $page,
+    $perpage,
+    $search,
+    $statusfilter,
+    $cohortid,
+    $groupname,
+    $sort,
+    $dir
+);
+$activesort = $builder->get_sort();
+$activedir = $builder->get_dir();
+
+// Standard base URL preserving active filters and sorting.
+$baseurl = new moodle_url('/report/programreport/index.php', [
+    'program' => $programkey,
+    'perpage' => $perpage,
+    'search' => $search,
+    'status' => $statusfilter,
+    'cohort' => $cohortid,
+    'group' => $groupname,
+    'sort' => $activesort,
+    'dir' => $activedir,
+]);
+$builder->set_return_url($baseurl);
 
 // Handle export actions immediately before rendering layout.
 if (!empty($action) && !empty($programkey)) {
@@ -113,20 +142,14 @@ if (!empty($action) && !empty($programkey)) {
     }
 }
 
-// Standard web page setup.
-$baseurl = new moodle_url('/report/programreport/index.php', [
-    'program' => $programkey,
-    'perpage' => $perpage,
-    'search' => $search,
-    'status' => $statusfilter,
-]);
+$baseurlbare = new moodle_url('/report/programreport/index.php');
 
 $PAGE->set_url($baseurl);
 $PAGE->set_context($systemcontext);
 $PAGE->set_title(get_string('pluginname', 'report_programreport'));
 $PAGE->set_heading(get_string('pluginname', 'report_programreport'));
 $PAGE->set_pagelayout('report');
-$PAGE->requires->js_call_amd('report_programreport/matrix', 'init');
+$PAGE->requires->js_call_amd('report_programreport/matrix', 'init', [['baseurl' => $baseurlbare->out(false)]]);
 
 // Trigger view event.
 $event = report_viewed::create([
@@ -135,14 +158,41 @@ $event = report_viewed::create([
 ]);
 $event->trigger();
 
-// Prepare template data.
-$programsoptions = [];
+// Group accessible items cleanly by source type for <optgroup>.
+$grouped = [];
 foreach ($availableprograms as $pkey => $pobj) {
-    $programsoptions[] = [
+    $groupkey = $pobj->source ?? 'other';
+    if (!isset($grouped[$groupkey])) {
+        $grouped[$groupkey] = [
+            'label' => $pobj->sourcelabel ?? $groupkey,
+            'items' => [],
+        ];
+    }
+    $grouped[$groupkey]['items'][] = [
         'key' => $pkey,
         'fullname' => $pobj->fullname,
         'is_selected' => ($pkey === $programkey),
     ];
+}
+$programgroups = array_values($grouped);
+
+// Cohort and group filter options for the selected curriculum item.
+$cohortoptions = [];
+$groupoptions = [];
+if (!empty($programkey)) {
+    foreach (program_helper::get_available_cohorts($programkey) as $cobj) {
+        $cohortoptions[] = [
+            'id' => $cobj->id,
+            'name' => $cobj->name,
+            'is_selected' => ((int)$cobj->id === $cohortid),
+        ];
+    }
+    foreach (program_helper::get_available_groups($programkey) as $gname) {
+        $groupoptions[] = [
+            'name' => $gname,
+            'is_selected' => ($gname === $groupname),
+        ];
+    }
 }
 
 $programinfo = $builder->get_program_info();
@@ -151,6 +201,37 @@ $courses = $builder->get_courses();
 $pagedstudents = $builder->get_paged_student_rows();
 $coursestats = $builder->get_course_stats();
 $pagination = $builder->get_pagination($baseurl);
+
+// Build sort helper for header links.
+$buildsortmeta = function (string $col, string $defaultdir = 'asc') use ($baseurl, $activesort, $activedir): array {
+    $isactive = ($activesort === $col);
+    $nextdir = $isactive ? (($activedir === 'asc') ? 'desc' : 'asc') : $defaultdir;
+    $icon = $isactive ? (($activedir === 'asc') ? 'fa-sort-up' : 'fa-sort-down') : 'fa-sort';
+    $url = new moodle_url($baseurl, ['sort' => $col, 'dir' => $nextdir, 'page' => 0]);
+    return [
+        'url' => $url->out(false),
+        'icon' => $icon,
+        'is_active' => $isactive,
+    ];
+};
+
+$coursesdata = [];
+foreach ($courses as $c) {
+    $sortmeta = $buildsortmeta('course_' . $c->id, 'desc');
+    $coursesdata[] = (object)[
+        'id' => $c->id,
+        'fullname' => $c->fullname,
+        'shortname' => $c->shortname,
+        'idnumber' => $c->idnumber ?? '',
+        'sort_url' => $sortmeta['url'],
+        'sort_icon' => $sortmeta['icon'],
+        'sort_active' => $sortmeta['is_active'],
+    ];
+}
+
+$sortstudent = $buildsortmeta('name', 'asc');
+$sortcompleted = $buildsortmeta('completed', 'desc');
+$sortavg = $buildsortmeta('avg', 'desc');
 
 // Build scoped CSS custom properties from configured branding colors.
 $colors = matrix_builder::get_color_settings();
@@ -180,7 +261,8 @@ $templatedata = [
     'branding_style' => $brandingstyle,
     'logo_url' => exporter::get_report_logo_url(50),
     'has_programs' => !empty($availableprograms),
-    'programs_options' => $programsoptions,
+    'show_program_search' => (count($availableprograms) > 5),
+    'program_groups' => $programgroups,
     'has_selected_program' => !empty($programkey) && ($programinfo !== null),
     'selected_program_key' => $programkey,
     'selected_program_name' => $programinfo ? $programinfo->fullname : '',
@@ -190,6 +272,21 @@ $templatedata = [
     'status_completed_selected' => ($statusfilter === 'completed'),
     'status_inprogress_selected' => ($statusfilter === 'inprogress'),
     'status_notstarted_selected' => ($statusfilter === 'notstarted'),
+    'has_cohorts' => !empty($cohortoptions),
+    'cohort_options' => $cohortoptions,
+    'has_groups' => !empty($groupoptions),
+    'group_options' => $groupoptions,
+    'active_sort' => $activesort,
+    'active_dir' => $activedir,
+    'sort_student_url' => $sortstudent['url'],
+    'sort_student_icon' => $sortstudent['icon'],
+    'sort_student_active' => $sortstudent['is_active'],
+    'sort_completed_url' => $sortcompleted['url'],
+    'sort_completed_icon' => $sortcompleted['icon'],
+    'sort_completed_active' => $sortcompleted['is_active'],
+    'sort_avg_url' => $sortavg['url'],
+    'sort_avg_icon' => $sortavg['icon'],
+    'sort_avg_active' => $sortavg['is_active'],
     'perpage_25_selected' => ($perpage === 25),
     'perpage_50_selected' => ($perpage === 50),
     'perpage_100_selected' => ($perpage === 100),
@@ -199,8 +296,8 @@ $templatedata = [
     'export_csv_url' => $exportcsvurl->out(false),
     'export_pdf_url' => $exportpdfurl->out(false),
     'kpis' => $kpis,
-    'courses' => $courses,
-    'has_courses' => !empty($courses),
+    'courses' => $coursesdata,
+    'has_courses' => !empty($coursesdata),
     'students' => $pagedstudents,
     'has_students' => !empty($pagedstudents),
     'course_stats' => $coursestats,

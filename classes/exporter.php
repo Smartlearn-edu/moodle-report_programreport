@@ -17,7 +17,7 @@
 /**
  * Exporter engine for report_programreport.
  *
- * Supports Excel (.xlsx), CSV, and Landscape PDF exports.
+ * Supports numeric Excel (.xlsx), formula-safe CSV, and chunked A4/A3 Landscape PDF exports.
  *
  * @package     report_programreport
  * @copyright   2026 Mohammad Nabil <mohammad@smartlearn.education>
@@ -33,6 +33,25 @@ use moodle_url;
  * Exporter class for matrix report data.
  */
 class exporter {
+    /**
+     * Convert a 0-based column index into an Excel column letter (e.g. 0 => A, 26 => AA).
+     *
+     * @param int $colindex Zero-based column index.
+     * @return string
+     */
+    public static function excel_col_letter(int $colindex): string {
+        if ($colindex < 0) {
+            return 'A';
+        }
+        $letter = '';
+        $n = $colindex;
+        while ($n >= 0) {
+            $letter = chr(($n % 26) + 65) . $letter;
+            $n = intdiv($n, 26) - 1;
+        }
+        return $letter;
+    }
+
     /**
      * Neutralize spreadsheet formula prefixes to prevent CSV formula injection.
      *
@@ -76,7 +95,7 @@ class exporter {
     }
 
     /**
-     * Export matrix report to Excel (.xlsx) file.
+     * Export matrix report to numeric Excel (.xlsx) workbook.
      *
      * @param matrix_builder $builder
      * @return void
@@ -143,6 +162,13 @@ class exporter {
             'v_align' => 'center',
             'h_align' => 'center',
         ]);
+        $fmtnumboldcenter = $workbook->add_format([
+            'bold' => 1,
+            'border' => 1,
+            'v_align' => 'center',
+            'h_align' => 'center',
+            'num_format' => '0.0%',
+        ]);
         $fmtcellboldcenter = $workbook->add_format([
             'bold' => 1,
             'border' => 1,
@@ -163,48 +189,59 @@ class exporter {
             'v_align' => 'center',
             'h_align' => 'center',
         ]);
+        $fmtsummarypct = $workbook->add_format([
+            'bold' => 1,
+            'bg_color' => '#e2e8f0',
+            'border' => 1,
+            'v_align' => 'center',
+            'h_align' => 'center',
+            'num_format' => '0.0%',
+        ]);
 
-        // Status cell formats backed by configured palette colors.
-        $statusformats = [
-            'completed' => $workbook->add_format([
-                'bold' => 1,
-                'border' => 1,
-                'v_align' => 'center',
-                'h_align' => 'center',
-                'bg_color' => $colors['grade_excellent'],
-                'color' => matrix_builder::get_contrast_text_color($colors['grade_excellent']),
-            ]),
-            'passed' => $workbook->add_format([
-                'bold' => 1,
-                'border' => 1,
-                'v_align' => 'center',
-                'h_align' => 'center',
-                'bg_color' => $colors['grade_good'],
-                'color' => matrix_builder::get_contrast_text_color($colors['grade_good']),
-            ]),
-            'inprogress' => $workbook->add_format([
-                'bold' => 1,
-                'border' => 1,
-                'v_align' => 'center',
-                'h_align' => 'center',
-                'bg_color' => $colors['grade_pass'],
-                'color' => matrix_builder::get_contrast_text_color($colors['grade_pass']),
-            ]),
-            'failed' => $workbook->add_format([
-                'bold' => 1,
-                'border' => 1,
-                'v_align' => 'center',
-                'h_align' => 'center',
-                'bg_color' => $colors['grade_fail'],
-                'color' => matrix_builder::get_contrast_text_color($colors['grade_fail']),
-            ]),
-            'notenrolled' => $fmtcellcenter,
+        // Status cell formats (string and numeric percentage variants).
+        $statusstrformats = [];
+        $statusnumformats = [];
+        $statuscolorkeys = [
+            'completed' => 'grade_excellent',
+            'passed' => 'grade_good',
+            'inprogress' => 'grade_pass',
+            'failed' => 'grade_fail',
         ];
+        foreach ($statuscolorkeys as $status => $ckey) {
+            $bg = $colors[$ckey];
+            $fg = matrix_builder::get_contrast_text_color($bg);
+            $statusstrformats[$status] = $workbook->add_format([
+                'bold' => 1,
+                'border' => 1,
+                'v_align' => 'center',
+                'h_align' => 'center',
+                'bg_color' => $bg,
+                'color' => $fg,
+            ]);
+            $statusnumformats[$status] = $workbook->add_format([
+                'bold' => 1,
+                'border' => 1,
+                'v_align' => 'center',
+                'h_align' => 'center',
+                'bg_color' => $bg,
+                'color' => $fg,
+                'num_format' => '0.0%',
+            ]);
+        }
+        $statusstrformats['notenrolled'] = $fmtcellcenter;
 
         $kpis = $builder->get_kpi_metrics();
         $courses = $builder->get_courses();
         $rows = $builder->get_filtered_student_rows();
         $stats = $builder->get_course_stats();
+        $colwidths = [];
+
+        $trackwidth = function (int $col, string $text) use (&$colwidths): void {
+            $len = core_text::strlen($text) + 3;
+            if (!isset($colwidths[$col]) || $len > $colwidths[$col]) {
+                $colwidths[$col] = $len;
+            }
+        };
 
         // 1. Report title and metadata banner.
         $sitename = format_string($SITE->fullname, true, ['context' => \context_system::instance()]);
@@ -216,72 +253,154 @@ class exporter {
         $rowidx = 3;
         $colidx = 0;
 
-        $worksheet->write_string($rowidx, $colidx++, get_string('student', 'report_programreport'), $fmtheaderleft);
-        $worksheet->write_string($rowidx, $colidx++, get_string('idnumber', 'report_programreport'), $fmtheader);
-        $worksheet->write_string($rowidx, $colidx++, get_string('email'), $fmtheaderleft);
-
-        foreach ($courses as $c) {
-            $worksheet->write_string($rowidx, $colidx++, $c->fullname, $fmtheader);
+        $headers = [
+            [get_string('student', 'report_programreport'), $fmtheaderleft],
+            [get_string('idnumber', 'report_programreport'), $fmtheader],
+            [get_string('email'), $fmtheaderleft],
+        ];
+        foreach ($headers as [$label, $fmt]) {
+            $worksheet->write_string($rowidx, $colidx, $label, $fmt);
+            $trackwidth($colidx, $label);
+            $colidx++;
         }
 
-        $worksheet->write_string($rowidx, $colidx++, get_string('completedcourses', 'report_programreport'), $fmtheader);
-        $worksheet->write_string($rowidx, $colidx++, get_string('progavg', 'report_programreport'), $fmtheader);
-        $worksheet->write_string($rowidx, $colidx++, get_string('progstatus', 'report_programreport'), $fmtheader);
+        $firstcoursecol = $colidx;
+        foreach ($courses as $c) {
+            $worksheet->write_string($rowidx, $colidx, $c->fullname, $fmtheader);
+            $trackwidth($colidx, $c->fullname);
+            $colidx++;
+        }
 
-        // 3. Student data rows.
+        $trailingheaders = [
+            get_string('completedcourses', 'report_programreport'),
+            get_string('progavg', 'report_programreport'),
+            get_string('progstatus', 'report_programreport'),
+        ];
+        $progavgcol = $colidx + 1;
+        foreach ($trailingheaders as $label) {
+            $worksheet->write_string($rowidx, $colidx, $label, $fmtheader);
+            $trackwidth($colidx, $label);
+            $colidx++;
+        }
+        $lastcolidx = $colidx - 1;
+
+        // 3. Student data rows (1-based Excel row range starts at 5).
         $rowidx++;
+        $firstexcelrow = $rowidx + 1;
         foreach ($rows as $r) {
             $colidx = 0;
-            $worksheet->write_string($rowidx, $colidx++, $r->fullname, $fmtcellleft);
-            $worksheet->write_string($rowidx, $colidx++, $r->idnumber ?: '-', $fmtcellcenter);
-            $worksheet->write_string($rowidx, $colidx++, $r->email ?: '-', $fmtcellleft);
+            $idval = $r->idnumber ?: '-';
+            $emailval = $r->email ?: '-';
+
+            $worksheet->write_string($rowidx, $colidx, $r->fullname, $fmtcellleft);
+            $trackwidth($colidx++, $r->fullname);
+            $worksheet->write_string($rowidx, $colidx, $idval, $fmtcellcenter);
+            $trackwidth($colidx++, $idval);
+            $worksheet->write_string($rowidx, $colidx, $emailval, $fmtcellleft);
+            $trackwidth($colidx++, $emailval);
 
             foreach ($r->courses as $c) {
-                $fmt = $statusformats[$c->status] ?? $fmtcellcenter;
-                $worksheet->write_string($rowidx, $colidx++, $c->percentage_formatted, $fmt);
+                if ($c->percentage !== null && empty($c->is_scale)) {
+                    $fmt = $statusnumformats[$c->status] ?? $fmtnumboldcenter;
+                    $worksheet->write_number($rowidx, $colidx, $c->percentage / 100.0, $fmt);
+                    $trackwidth($colidx, '100.0%');
+                } else {
+                    $fmt = $statusstrformats[$c->status] ?? $fmtcellcenter;
+                    $worksheet->write_string($rowidx, $colidx, $c->percentage_formatted, $fmt);
+                    $trackwidth($colidx, $c->percentage_formatted);
+                }
+                $colidx++;
             }
 
-            $worksheet->write_string($rowidx, $colidx++, $r->completed_ratio, $fmtcellcenter);
-            $worksheet->write_string($rowidx, $colidx++, $r->prog_avg_formatted, $fmtcellboldcenter);
-            $worksheet->write_string($rowidx, $colidx++, $r->prog_status_label, $fmtcellcenter);
+            $worksheet->write_string($rowidx, $colidx, $r->completed_ratio, $fmtcellcenter);
+            $trackwidth($colidx++, $r->completed_ratio);
+
+            if ($r->prog_avg !== null) {
+                $worksheet->write_number($rowidx, $colidx, $r->prog_avg / 100.0, $fmtnumboldcenter);
+                $trackwidth($colidx, '100.0%');
+            } else {
+                $worksheet->write_string($rowidx, $colidx, '-', $fmtcellboldcenter);
+            }
+            $colidx++;
+
+            $worksheet->write_string($rowidx, $colidx, $r->prog_status_label, $fmtcellcenter);
+            $trackwidth($colidx, $r->prog_status_label);
             $rowidx++;
         }
+        $lastexcelrow = $rowidx;
+        $hasdatarows = (count($rows) > 0);
 
         // 4. Bottom summary rows.
+        // Row A: Course Averages using live Excel =AVERAGE() formulas.
         $colidx = 0;
         $worksheet->write_string($rowidx, $colidx++, get_string('courseaverages', 'report_programreport'), $fmtsummarylabel);
         $worksheet->write_string($rowidx, $colidx++, '', $fmtsummarycenter);
         $worksheet->write_string($rowidx, $colidx++, '', $fmtsummarycenter);
         foreach ($stats as $st) {
-            $worksheet->write_string($rowidx, $colidx++, $st->average_formatted, $fmtsummarycenter);
+            if ($hasdatarows) {
+                $letter = self::excel_col_letter($colidx);
+                $formula = "=IFERROR(AVERAGE({$letter}{$firstexcelrow}:{$letter}{$lastexcelrow}),\"-\")";
+                $worksheet->write_formula($rowidx, $colidx, $formula, $fmtsummarypct);
+            } else {
+                $worksheet->write_string($rowidx, $colidx, '-', $fmtsummarycenter);
+            }
+            $colidx++;
         }
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
-        $worksheet->write_string($rowidx, $colidx++, $kpis['cohort_average_formatted'] ?? '-', $fmtsummarycenter);
+        if ($hasdatarows) {
+            $avgletter = self::excel_col_letter($progavgcol);
+            $avgformula = "=IFERROR(AVERAGE({$avgletter}{$firstexcelrow}:{$avgletter}{$lastexcelrow}),\"-\")";
+            $worksheet->write_formula($rowidx, $colidx++, $avgformula, $fmtsummarypct);
+        } else {
+            $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
+        }
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
         $rowidx++;
 
+        // Row B: Pass Rate (numeric percentages).
         $colidx = 0;
         $worksheet->write_string($rowidx, $colidx++, get_string('passrate', 'report_programreport'), $fmtsummarylabel);
         $worksheet->write_string($rowidx, $colidx++, '', $fmtsummarycenter);
         $worksheet->write_string($rowidx, $colidx++, '', $fmtsummarycenter);
         foreach ($stats as $st) {
-            $worksheet->write_string($rowidx, $colidx++, $st->pass_rate_formatted, $fmtsummarycenter);
+            if (isset($st->pass_rate) && $st->pass_rate !== null) {
+                $worksheet->write_number($rowidx, $colidx, $st->pass_rate / 100.0, $fmtsummarypct);
+            } else {
+                $worksheet->write_string($rowidx, $colidx, '-', $fmtsummarycenter);
+            }
+            $colidx++;
         }
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
         $rowidx++;
 
+        // Row C: Completed Count (numeric integers).
         $colidx = 0;
         $worksheet->write_string($rowidx, $colidx++, get_string('completedcount', 'report_programreport'), $fmtsummarylabel);
         $worksheet->write_string($rowidx, $colidx++, '', $fmtsummarycenter);
         $worksheet->write_string($rowidx, $colidx++, '', $fmtsummarycenter);
         foreach ($stats as $st) {
-            $worksheet->write_string($rowidx, $colidx++, (string)$st->completed_count, $fmtsummarycenter);
+            $worksheet->write_number($rowidx, $colidx, (int)$st->completed_count, $fmtsummarycenter);
+            $colidx++;
         }
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
         $worksheet->write_string($rowidx, $colidx++, '-', $fmtsummarycenter);
+
+        // Apply auto-calculated column widths.
+        foreach ($colwidths as $c => $width) {
+            $clamped = max(12, min(32, $width));
+            $worksheet->set_column($c, $c, $clamped);
+        }
+
+        // Freeze header rows (1-4) and student columns (A-C) plus embed logo when PhpSpreadsheet exposes worksheet.
+        if (isset($worksheet->worksheet) && is_object($worksheet->worksheet)) {
+            if (method_exists($worksheet->worksheet, 'freezePane')) {
+                $worksheet->worksheet->freezePane('D5');
+            }
+            self::attach_excel_logo($worksheet->worksheet, max($firstcoursecol, $lastcolidx));
+        }
 
         while (ob_get_level()) {
             ob_end_clean();
@@ -289,6 +408,53 @@ class exporter {
 
         $workbook->close();
         exit;
+    }
+
+    /**
+     * Attach stored raster institution logo into the top-right banner of a PhpSpreadsheet worksheet.
+     *
+     * @param object $sheet Underlying PhpSpreadsheet Worksheet.
+     * @param int $targetcol Zero-based column index for anchoring the logo.
+     * @return void
+     */
+    private static function attach_excel_logo(object $sheet, int $targetcol): void {
+        if (!class_exists('\PhpOffice\PhpSpreadsheet\Worksheet\Drawing')) {
+            return;
+        }
+
+        try {
+            $found = self::find_stored_logo();
+            if ($found === null) {
+                return;
+            }
+            $file = $found['file'];
+            $mime = $file->get_mimetype();
+            $extmap = [
+                'image/png' => 'png',
+                'image/jpeg' => 'jpg',
+                'image/gif' => 'gif',
+            ];
+            if (!isset($extmap[$mime])) {
+                return;
+            }
+
+            $tmpdir = make_request_directory();
+            $logopath = $tmpdir . '/report_logo.' . $extmap[$mime];
+            file_put_contents($logopath, $file->get_content());
+
+            $drawing = new \PhpOffice\PhpSpreadsheet\Worksheet\Drawing();
+            $drawing->setName('Logo');
+            $drawing->setPath($logopath);
+            $drawing->setHeight(36);
+            $drawing->setCoordinates(self::excel_col_letter($targetcol) . '1');
+            $drawing->setWorksheet($sheet);
+
+            if (method_exists($sheet, 'getRowDimension')) {
+                $sheet->getRowDimension(1)->setRowHeight(32);
+            }
+        } catch (\Throwable $e) {
+            debugging('report_programreport: Failed attaching Excel logo: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
     }
 
     /**
@@ -416,7 +582,7 @@ class exporter {
     }
 
     /**
-     * Export matrix report to Landscape PDF.
+     * Export matrix report to chunked A4/A3 Landscape PDF.
      *
      * @param matrix_builder $builder
      * @return void
@@ -451,8 +617,9 @@ class exporter {
         $cfailed = $colors['grade_fail'];
         $cfailedtext = matrix_builder::get_contrast_text_color($cfailed);
 
-        // Configure A4 landscape PDF document.
-        $pdf = new \pdf('L', 'mm', 'A4');
+        // Switch automatically to A3 landscape when curriculum exceeds 14 courses.
+        $papersize = ($numcourses > 14) ? 'A3' : 'A4';
+        $pdf = new \pdf('L', 'mm', $papersize);
         $pdf->setPrintHeader(false);
         $pdf->setPrintFooter(true);
         $pdf->SetTitle($progname . ' - ' . get_string('pluginname', 'report_programreport'));
@@ -461,9 +628,13 @@ class exporter {
         $pdf->SetAutoPageBreak(true, 12);
         $pdf->AddPage();
 
-        // Calculate dynamic font size based on course count to ensure graceful fit on landscape page.
+        // Scale typography smoothly to fit wide matrices cleanly.
         $fontsize = 8.5;
-        if ($numcourses > 12) {
+        if ($numcourses > 20) {
+            $fontsize = 6.0;
+        } else if ($numcourses > 14) {
+            $fontsize = 7.0;
+        } else if ($numcourses > 12) {
             $fontsize = 6.5;
         } else if ($numcourses > 7) {
             $fontsize = 7.5;
@@ -524,59 +695,75 @@ class exporter {
             ($kpis['cohort_average_formatted'] ?? '-') . '</td>';
         $kpihtml .= '</tr></table>';
 
-        // Matrix table.
-        $tablehtml = '<table class="matrix" cellpadding="3" cellspacing="0">';
-        $tablehtml .= '<thead><tr>';
-        $tablehtml .= '<th class="th-student">' . get_string('student', 'report_programreport') . '</th>';
-        $tablehtml .= '<th>' . get_string('idnumber', 'report_programreport') . '</th>';
+        $pdf->writeHTML($style . $metahtml . $kpihtml);
+
+        // Shared matrix column header HTML.
+        $tablehead = '<thead><tr>';
+        $tablehead .= '<th class="th-student">' . get_string('student', 'report_programreport') . '</th>';
+        $tablehead .= '<th>' . get_string('idnumber', 'report_programreport') . '</th>';
         foreach ($courses as $c) {
-            $tablehtml .= '<th>' . s($c->shortname ?: $c->fullname) . '</th>';
+            $tablehead .= '<th>' . s($c->shortname ?: $c->fullname) . '</th>';
         }
-        $tablehtml .= '<th>' . get_string('completedcourses', 'report_programreport') . '</th>';
-        $tablehtml .= '<th>' . get_string('progavg', 'report_programreport') . '</th>';
-        $tablehtml .= '<th>' . get_string('progstatus', 'report_programreport') . '</th>';
-        $tablehtml .= '</tr></thead><tbody>';
+        $tablehead .= '<th>' . get_string('completedcourses', 'report_programreport') . '</th>';
+        $tablehead .= '<th>' . get_string('progavg', 'report_programreport') . '</th>';
+        $tablehead .= '<th>' . get_string('progstatus', 'report_programreport') . '</th>';
+        $tablehead .= '</tr></thead>';
 
-        foreach ($rows as $r) {
-            $tablehtml .= '<tr>';
-            $tablehtml .= '<td class="td-student">' . s($r->fullname) . '</td>';
-            $tablehtml .= '<td>' . s($r->idnumber ?: '-') . '</td>';
-            foreach ($r->courses as $c) {
-                $cls = 'badge-' . $c->status;
-                $tablehtml .= '<td class="' . $cls . '">' . s($c->percentage_formatted) . '</td>';
+        // Build all 3 summary footer rows once.
+        $footerhtml = '<tr class="summary-row">';
+        $footerhtml .= '<td class="td-student">' . get_string('courseaverages', 'report_programreport') . '</td>';
+        $footerhtml .= '<td>-</td>';
+        foreach ($stats as $st) {
+            $footerhtml .= '<td>' . s($st->average_formatted) . '</td>';
+        }
+        $footerhtml .= '<td>-</td>';
+        $footerhtml .= '<td>' . s($kpis['cohort_average_formatted'] ?? '-') . '</td>';
+        $footerhtml .= '<td>-</td>';
+        $footerhtml .= '</tr>';
+
+        $footerhtml .= '<tr class="summary-row">';
+        $footerhtml .= '<td class="td-student">' . get_string('passrate', 'report_programreport') . '</td>';
+        $footerhtml .= '<td>-</td>';
+        foreach ($stats as $st) {
+            $footerhtml .= '<td>' . s($st->pass_rate_formatted) . '</td>';
+        }
+        $footerhtml .= '<td>-</td><td>-</td><td>-</td>';
+        $footerhtml .= '</tr>';
+
+        $footerhtml .= '<tr class="summary-row">';
+        $footerhtml .= '<td class="td-student">' . get_string('completedcount', 'report_programreport') . '</td>';
+        $footerhtml .= '<td>-</td>';
+        foreach ($stats as $st) {
+            $footerhtml .= '<td>' . (int)$st->completed_count . '</td>';
+        }
+        $footerhtml .= '<td>-</td><td>-</td><td>-</td>';
+        $footerhtml .= '</tr>';
+
+        // Chunk student rows in batches of 30 to bound TCPDF memory usage.
+        $chunks = !empty($rows) ? array_chunk($rows, 30) : [[]];
+        $lastchunkidx = count($chunks) - 1;
+
+        foreach ($chunks as $idx => $chunk) {
+            $chunkhtml = $style . '<table class="matrix" cellpadding="3" cellspacing="0">' . $tablehead . '<tbody>';
+            foreach ($chunk as $r) {
+                $chunkhtml .= '<tr>';
+                $chunkhtml .= '<td class="td-student">' . s($r->fullname) . '</td>';
+                $chunkhtml .= '<td>' . s($r->idnumber ?: '-') . '</td>';
+                foreach ($r->courses as $c) {
+                    $cls = 'badge-' . $c->status;
+                    $chunkhtml .= '<td class="' . $cls . '">' . s($c->percentage_formatted) . '</td>';
+                }
+                $chunkhtml .= '<td>' . s($r->completed_ratio) . '</td>';
+                $chunkhtml .= '<td><strong>' . s($r->prog_avg_formatted) . '</strong></td>';
+                $chunkhtml .= '<td>' . s($r->prog_status_label) . '</td>';
+                $chunkhtml .= '</tr>';
             }
-            $tablehtml .= '<td>' . s($r->completed_ratio) . '</td>';
-            $tablehtml .= '<td><strong>' . s($r->prog_avg_formatted) . '</strong></td>';
-            $tablehtml .= '<td>' . s($r->prog_status_label) . '</td>';
-            $tablehtml .= '</tr>';
+            if ($idx === $lastchunkidx) {
+                $chunkhtml .= $footerhtml;
+            }
+            $chunkhtml .= '</tbody></table>';
+            $pdf->writeHTML($chunkhtml);
         }
-
-        // Summary footer rows.
-        $tablehtml .= '<tr class="summary-row">';
-        $tablehtml .= '<td class="td-student">' . get_string('courseaverages', 'report_programreport') . '</td>';
-        $tablehtml .= '<td>-</td>';
-        foreach ($stats as $st) {
-            $tablehtml .= '<td>' . s($st->average_formatted) . '</td>';
-        }
-        $tablehtml .= '<td>-</td>';
-        $tablehtml .= '<td>' . s($kpis['cohort_average_formatted'] ?? '-') . '</td>';
-        $tablehtml .= '<td>-</td>';
-        $tablehtml .= '</tr>';
-
-        $tablehtml .= '<tr class="summary-row">';
-        $tablehtml .= '<td class="td-student">' . get_string('passrate', 'report_programreport') . '</td>';
-        $tablehtml .= '<td>-</td>';
-        foreach ($stats as $st) {
-            $tablehtml .= '<td>' . s($st->pass_rate_formatted) . '</td>';
-        }
-        $tablehtml .= '<td>-</td>';
-        $tablehtml .= '<td>-</td>';
-        $tablehtml .= '<td>-</td>';
-        $tablehtml .= '</tr>';
-
-        $tablehtml .= '</tbody></table>';
-
-        $pdf->writeHTML($style . $metahtml . $kpihtml . $tablehtml);
 
         while (ob_get_level()) {
             ob_end_clean();

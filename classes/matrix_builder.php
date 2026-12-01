@@ -17,7 +17,7 @@
 /**
  * Matrix builder and batch calculation engine for report_programreport.
  *
- * Implements high-performance batch SQL preloading to eliminate N x M queries.
+ * Implements chunked batch SQL preloading, lazy page hydration, sorting, and filters.
  *
  * @package     report_programreport
  * @copyright   2026 Mohammad Nabil <mohammad@smartlearn.education>
@@ -37,10 +37,10 @@ class matrix_builder {
     /** @var array<int> Permitted page sizes (0 = all rows). */
     public const ALLOWED_PERPAGE = [25, 50, 100, 0];
 
-    /** @var string Program composite key. */
+    /** @var string Curriculum composite key. */
     protected string $programkey;
 
-    /** @var stdClass|null Program details. */
+    /** @var stdClass|null Program or category details. */
     protected ?stdClass $programinfo = null;
 
     /** @var int Current page index (0-based). */
@@ -54,6 +54,21 @@ class matrix_builder {
 
     /** @var string Status filter: all, completed, inprogress, notstarted. */
     protected string $statusfilter = 'all';
+
+    /** @var int Optional cohort filter ID (0 = all). */
+    protected int $cohortid = 0;
+
+    /** @var string Optional course group name filter ('' = all). */
+    protected string $groupname = '';
+
+    /** @var string Active sort column: name, idnumber, completed, avg, or course_<id>. */
+    protected string $sort = 'name';
+
+    /** @var string Sort direction: asc or desc. */
+    protected string $dir = 'asc';
+
+    /** @var moodle_url|null Optional return URL passed to drill-down reports. */
+    protected ?moodle_url $returnurl = null;
 
     /** @var array Array of integer course IDs. */
     protected array $courseids = [];
@@ -76,11 +91,11 @@ class matrix_builder {
     /** @var array Preloaded course enrolments indexed by userid and courseid. */
     protected array $enrolments = [];
 
-    /** @var array All evaluated student matrix records. */
-    protected array $allstudentrows = [];
+    /** @var array Lightweight numeric matrix records for full cohort. */
+    protected array $allnumericrows = [];
 
-    /** @var array Filtered student matrix records. */
-    protected array $filteredstudentrows = [];
+    /** @var array Lightweight numeric matrix records after filtering and sorting. */
+    protected array $filterednumericrows = [];
 
     /** @var array Per-course aggregate statistics. */
     protected array $coursestats = [];
@@ -94,18 +109,26 @@ class matrix_builder {
     /**
      * Constructor.
      *
-     * @param string $programkey Composite program key (e.g. 'programs_1', 'muprog_2').
+     * @param string $programkey Composite key (e.g. 'programs_1', 'muprog_2', 'cat_3').
      * @param int $page Page index (0-based).
      * @param int $perpage Students per page (25, 50, 100, or 0 for all).
      * @param string $search Search query for name, email or ID.
      * @param string $statusfilter Status filter (all, completed, inprogress, notstarted).
+     * @param int $cohortid Optional cohort ID filter.
+     * @param string $groupname Optional course group name filter.
+     * @param string $sort Sort column (name, idnumber, completed, avg, course_<id>).
+     * @param string $dir Sort direction (asc, desc).
      */
     public function __construct(
         string $programkey,
         int $page = 0,
         int $perpage = 50,
         string $search = '',
-        string $statusfilter = 'all'
+        string $statusfilter = 'all',
+        int $cohortid = 0,
+        string $groupname = '',
+        string $sort = 'name',
+        string $dir = 'asc'
     ) {
         $this->programkey = trim($programkey);
         $this->page = max(0, $page);
@@ -114,6 +137,88 @@ class matrix_builder {
         $this->statusfilter = in_array($statusfilter, ['all', 'completed', 'inprogress', 'notstarted'], true)
             ? $statusfilter
             : 'all';
+        $this->cohortid = max(0, $cohortid);
+        $this->groupname = trim($groupname);
+
+        $sort = trim($sort);
+        if (in_array($sort, ['name', 'idnumber', 'completed', 'avg'], true) || preg_match('/^course_\d+$/', $sort)) {
+            $this->sort = $sort;
+        } else {
+            $this->sort = 'name';
+        }
+
+        $dir = strtolower(trim($dir));
+        $this->dir = ($dir === 'desc') ? 'desc' : 'asc';
+    }
+
+    /**
+     * Set the current report URL so drill-down links include a returnurl parameter.
+     *
+     * @param moodle_url|null $url
+     * @return self
+     */
+    public function set_return_url(?moodle_url $url): self {
+        $this->returnurl = $url;
+        return $this;
+    }
+
+    /**
+     * Return validated sort column identifier.
+     *
+     * @return string
+     */
+    public function get_sort(): string {
+        return $this->sort;
+    }
+
+    /**
+     * Return validated sort direction ('asc' or 'desc').
+     *
+     * @return string
+     */
+    public function get_dir(): string {
+        return $this->dir;
+    }
+
+    /**
+     * Execute an SQL template in bounded ID chunks to avoid DB IN-parameter limits.
+     *
+     * @param string $sqltemplate SQL statement containing $placeholder where IN (...) belongs.
+     * @param array<int> $ids Integer IDs to chunk.
+     * @param string $placeholder Placeholder token in $sqltemplate (e.g. '__UIDS__').
+     * @param array $baseparams Additional named parameters bound to the query.
+     * @param int $chunksize Number of IDs per batch (default 500).
+     * @return array<stdClass> Combined list of records from all chunks.
+     */
+    public static function fetch_chunked_records(
+        string $sqltemplate,
+        array $ids,
+        string $placeholder,
+        array $baseparams = [],
+        int $chunksize = 500
+    ): array {
+        global $DB;
+
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        if (empty($ids)) {
+            return [];
+        }
+
+        $chunksize = max(1, $chunksize);
+        $results = [];
+
+        foreach (array_chunk($ids, $chunksize) as $idx => $chunk) {
+            [$insql, $inparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'chk' . $idx . '_');
+            $sql = str_replace($placeholder, $insql, $sqltemplate);
+            $params = array_merge($baseparams, $inparams);
+            $rs = $DB->get_recordset_sql($sql, $params);
+            foreach ($rs as $rec) {
+                $results[] = $rec;
+            }
+            $rs->close();
+        }
+
+        return $results;
     }
 
     /**
@@ -174,7 +279,7 @@ class matrix_builder {
     }
 
     /**
-     * Execute the batch preloading queries and compute in-memory calculations.
+     * Execute chunked batch preloading and lightweight numeric cohort evaluation.
      *
      * @return self
      */
@@ -214,12 +319,12 @@ class matrix_builder {
 
         $userids = array_map(fn($u) => (int)$u->id, array_values($users));
 
-        // Batch 1: Preload course grade items and referenced scales.
-        [$cinsql, $cinparams] = $DB->get_in_or_equal($this->courseids, SQL_PARAMS_NAMED, 'bcid');
+        // Batch 1: Preload course grade items and referenced scales in chunks.
         $itemsql = "SELECT id, courseid, gradetype, scaleid, grademin, grademax, gradepass
                       FROM {grade_items}
-                     WHERE courseid {$cinsql} AND itemtype = 'course'";
-        $gradeitemrecords = $DB->get_records_sql($itemsql, $cinparams);
+                     WHERE courseid __CIDS__ AND itemtype = 'course'";
+        $gradeitemrecords = self::fetch_chunked_records($itemsql, $this->courseids, '__CIDS__');
+
         $this->gradeitems = [];
         $scaleids = [];
         foreach ($gradeitemrecords as $gi) {
@@ -231,86 +336,92 @@ class matrix_builder {
 
         $this->scales = [];
         if (!empty($scaleids)) {
-            $scalerecs = $DB->get_records_list('scale', 'id', array_values($scaleids), '', 'id, scale');
+            $scalesql = "SELECT id, scale FROM {scale} WHERE id __SIDS__";
+            $scalerecs = self::fetch_chunked_records($scalesql, array_values($scaleids), '__SIDS__');
             foreach ($scalerecs as $sr) {
                 $items = array_values(array_filter(array_map('trim', explode(',', (string)$sr->scale)), fn($s) => $s !== ''));
                 $this->scales[(int)$sr->id] = $items;
             }
         }
 
-        // Batch 2: Preload all final grades for all students in these courses.
-        [$uinsql, $uinparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED, 'buid');
-        $params = array_merge($cinparams, $uinparams);
-
-        $gradesql = "SELECT g.id, g.itemid, g.userid, g.finalgrade, g.rawgrademin, g.rawgrademax,
-                            i.courseid, i.gradetype, i.scaleid, i.gradepass, i.grademin, i.grademax
-                       FROM {grade_grades} g
-                       JOIN {grade_items} i ON i.id = g.itemid
-                      WHERE g.userid {$uinsql} AND i.courseid {$cinsql} AND i.itemtype = 'course'";
-        $graderecords = $DB->get_records_sql($gradesql, $params);
+        // Batch 2, 3, 4: Chunk across course batches and 500-user batches.
         $this->studentgrades = [];
-        foreach ($graderecords as $gr) {
-            $uid = (int)$gr->userid;
-            $cid = (int)$gr->courseid;
-            $this->studentgrades[$uid][$cid] = $gr;
-        }
-        unset($graderecords);
-
-        // Batch 3: Preload course completions.
-        $compsql = "SELECT id, userid, course, timecompleted
-                      FROM {course_completions}
-                     WHERE userid {$uinsql} AND course {$cinsql}
-                       AND timecompleted IS NOT NULL AND timecompleted > 0";
-        $comprecords = $DB->get_records_sql($compsql, $params);
         $this->completions = [];
-        foreach ($comprecords as $cr) {
-            $uid = (int)$cr->userid;
-            $cid = (int)$cr->course;
-            $this->completions[$uid][$cid] = (int)$cr->timecompleted;
-        }
-        unset($comprecords);
-
-        // Batch 4: Preload active course enrolments respecting start and end time windows.
+        $this->enrolments = [];
         $now = time();
         $concat = $DB->sql_concat('ue.userid', "'-'", 'e.courseid');
-        $enrolsql = "SELECT DISTINCT {$concat} AS ukey, ue.userid, e.courseid
-                       FROM {user_enrolments} ue
-                       JOIN {enrol} e ON e.id = ue.enrolid
-                      WHERE ue.userid {$uinsql} AND e.courseid {$cinsql}
-                        AND ue.status = 0 AND e.status = 0
-                        AND (ue.timestart = 0 OR ue.timestart <= :nowstart)
-                        AND (ue.timeend = 0 OR ue.timeend > :nowend)";
-        $enrolparams = array_merge($params, ['nowstart' => $now, 'nowend' => $now]);
-        $enrolrecords = $DB->get_records_sql($enrolsql, $enrolparams);
-        $this->enrolments = [];
-        foreach ($enrolrecords as $er) {
-            $uid = (int)$er->userid;
-            $cid = (int)$er->courseid;
-            $this->enrolments[$uid][$cid] = true;
+
+        foreach (array_chunk($this->courseids, 500) as $cidx => $cchunk) {
+            [$cinsql, $cinparams] = $DB->get_in_or_equal($cchunk, SQL_PARAMS_NAMED, 'bc' . $cidx . '_');
+
+            $gradesql = "SELECT g.id, g.itemid, g.userid, g.finalgrade, g.rawgrademin, g.rawgrademax,
+                                i.courseid, i.gradetype, i.scaleid, i.gradepass, i.grademin, i.grademax
+                           FROM {grade_grades} g
+                           JOIN {grade_items} i ON i.id = g.itemid
+                          WHERE g.userid __UIDS__ AND i.courseid {$cinsql} AND i.itemtype = 'course'";
+            $graderecords = self::fetch_chunked_records($gradesql, $userids, '__UIDS__', $cinparams);
+            foreach ($graderecords as $gr) {
+                $this->studentgrades[(int)$gr->userid][(int)$gr->courseid] = $gr;
+            }
+            unset($graderecords);
+
+            $compsql = "SELECT id, userid, course, timecompleted
+                          FROM {course_completions}
+                         WHERE userid __UIDS__ AND course {$cinsql}
+                           AND timecompleted IS NOT NULL AND timecompleted > 0";
+            $comprecords = self::fetch_chunked_records($compsql, $userids, '__UIDS__', $cinparams);
+            foreach ($comprecords as $cr) {
+                $this->completions[(int)$cr->userid][(int)$cr->course] = (int)$cr->timecompleted;
+            }
+            unset($comprecords);
+
+            $enrolsql = "SELECT DISTINCT {$concat} AS ukey, ue.userid, e.courseid
+                           FROM {user_enrolments} ue
+                           JOIN {enrol} e ON e.id = ue.enrolid
+                          WHERE ue.userid __UIDS__ AND e.courseid {$cinsql}
+                            AND ue.status = 0 AND e.status = 0
+                            AND (ue.timestart = 0 OR ue.timestart <= :nowstart)
+                            AND (ue.timeend = 0 OR ue.timeend > :nowend)";
+            $enrolparams = array_merge($cinparams, ['nowstart' => $now, 'nowend' => $now]);
+            $enrolrecords = self::fetch_chunked_records($enrolsql, $userids, '__UIDS__', $enrolparams);
+            foreach ($enrolrecords as $er) {
+                $this->enrolments[(int)$er->userid][(int)$er->courseid] = true;
+            }
+            unset($enrolrecords);
         }
-        unset($enrolrecords);
 
-        // Assemble student matrix rows and filter by search query and status.
-        $this->assemble_student_rows($users);
+        // Resolve optional cohort / group filter intersection cleanly before row evaluation.
+        $allowedusermap = null;
+        if ($this->cohortid > 0 || $this->groupname !== '') {
+            $matchedids = program_helper::filter_user_ids_by_cohort_and_group(
+                $userids,
+                $this->courseids,
+                $this->cohortid,
+                $this->groupname
+            );
+            $allowedusermap = array_flip($matchedids);
+        }
 
-        // Compute cohort KPIs and course column aggregate stats.
+        // Stage 1: Evaluate lightweight numeric rows, filter, sort, and compute KPIs/stats.
+        $this->build_numeric_rows($users, $allowedusermap);
+        $this->filterednumericrows = self::sort_rows($this->filterednumericrows, $this->sort, $this->dir);
         $this->compute_aggregates();
 
         return $this;
     }
 
     /**
-     * Assemble in-memory matrix rows for all students and build filtered subset.
+     * Evaluate lightweight numeric matrix rows across all cohort users without display formatting.
      *
-     * @param array $users
+     * @param array<int, stdClass> $users User records.
+     * @param array<int, int>|null $allowedusermap Optional map of allowed user IDs after cohort/group filter.
+     * @return void
      */
-    protected function assemble_student_rows(array $users): void {
+    protected function build_numeric_rows(array $users, ?array $allowedusermap = null): void {
         global $CFG;
 
         require_once($CFG->libdir . '/gradelib.php');
 
-        $hasstudentgradesplugin = file_exists($CFG->dirroot . '/report/studentgrades/index.php');
-        $colors = self::get_color_settings();
         $totalcourserequired = count($this->courseids);
         $searchneedle = core_text::strtolower($this->search);
 
@@ -320,16 +431,8 @@ class matrix_builder {
         foreach ($users as $user) {
             $uid = (int)$user->id;
             $userfullname = fullname($user);
-
-            // Student report link prefers report_studentgrades filtered to this program if installed.
-            if ($hasstudentgradesplugin) {
-                $studenturl = new moodle_url('/report/studentgrades/index.php', [
-                    'userid' => $uid,
-                    'program' => $this->programkey,
-                ]);
-            } else {
-                $studenturl = new moodle_url('/user/profile.php', ['id' => $uid]);
-            }
+            $idnum = $user->idnumber ?? '';
+            $email = $user->email ?? '';
 
             $cells = [];
             $completedcount = 0;
@@ -339,7 +442,8 @@ class matrix_builder {
 
             foreach ($this->courses as $course) {
                 $cid = (int)$course->id;
-                $iscompleted = isset($this->completions[$uid][$cid]);
+                $completedtime = $this->completions[$uid][$cid] ?? 0;
+                $iscompleted = ($completedtime > 0);
                 $isenrolled = isset($this->enrolments[$uid][$cid]);
                 $gradeobj = $this->studentgrades[$uid][$cid] ?? null;
                 $coursegi = $this->gradeitems[$cid] ?? null;
@@ -347,28 +451,19 @@ class matrix_builder {
                 if ($isenrolled) {
                     $hasanyenrolment = true;
                 }
+                if ($iscompleted) {
+                    $completedcount++;
+                }
 
                 $status = 'notenrolled';
-                $badgeclass = 'badge-notenrolled';
-                $badgecolor = '#e9ecef';
                 $percentage = null;
-                $percentageformatted = '-';
-                $rawgradeformatted = '-';
-                $rawmaxval = $coursegi ? (float)$coursegi->grademax : 100.0;
-                $rawmaxformatted = format_float($rawmaxval, 2);
-                $passmarkval = $coursegi ? (float)$coursegi->gradepass : 0.0;
-                $passmarkformatted = $passmarkval > 0 ? format_float($passmarkval, 2) : '-';
+                $rawgrade = null;
+                $rawmax = $coursegi ? (float)$coursegi->grademax : 100.0;
+                $passmark = $coursegi ? (float)$coursegi->gradepass : 0.0;
                 $hasgrade = false;
-                $completeddate = '';
                 $isscale = false;
                 $scalegradelabel = '';
                 $scalepasslabel = '-';
-
-                if ($iscompleted) {
-                    $completedcount++;
-                    $completedtime = $this->completions[$uid][$cid];
-                    $completeddate = userdate($completedtime, get_string('strftimedatetimeshort', 'langconfig'));
-                }
 
                 $gradetype = (int)($gradeobj->gradetype ?? ($coursegi->gradetype ?? GRADE_TYPE_VALUE));
                 $scaleid = (int)($gradeobj->scaleid ?? ($coursegi->scaleid ?? 0));
@@ -380,7 +475,7 @@ class matrix_builder {
                     && $gradetype !== GRADE_TYPE_TEXT
                 ) {
                     $finalgrade = (float)$gradeobj->finalgrade;
-                    $passmark = (float)($gradeobj->gradepass ?? $passmarkval);
+                    $passmark = (float)($gradeobj->gradepass ?? $passmark);
 
                     if ($gradetype === GRADE_TYPE_SCALE && $scaleid > 0 && !empty($this->scales[$scaleid])) {
                         $isscale = true;
@@ -391,7 +486,6 @@ class matrix_builder {
                         $scalegradelabel = $scaleitems[$idx - 1];
                         $pct = $scalecount > 1 ? (($idx - 1) / ($scalecount - 1)) * 100.0 : 100.0;
                         $percentage = round($pct, 1);
-                        $percentageformatted = $scalegradelabel;
                         $percentagesum += $percentage;
                         $gradedcoursescount++;
 
@@ -402,58 +496,191 @@ class matrix_builder {
                     } else {
                         $hasgrade = true;
                         $gmin = (float)($gradeobj->grademin ?? $gradeobj->rawgrademin ?? 0.0);
-                        $gmax = (float)($gradeobj->grademax ?? $gradeobj->rawgrademax ?? $rawmaxval);
+                        $gmax = (float)($gradeobj->grademax ?? $gradeobj->rawgrademax ?? $rawmax);
                         $range = $gmax - $gmin;
 
-                        if ($range > 0) {
-                            $pct = (($finalgrade - $gmin) / $range) * 100.0;
-                        } else {
-                            $pct = $finalgrade;
-                        }
+                        $pct = ($range > 0) ? ((($finalgrade - $gmin) / $range) * 100.0) : $finalgrade;
                         $pct = max(0.0, min(100.0, $pct));
                         $percentage = round($pct, 1);
-                        $percentageformatted = number_format($percentage, 1) . '%';
                         $percentagesum += $percentage;
                         $gradedcoursescount++;
 
-                        $rawgradeformatted = format_float($finalgrade, 2);
-                        $rawmaxformatted = format_float($gmax, 2);
-                        $passmarkformatted = $passmark > 0 ? format_float($passmark, 2) : '-';
+                        $rawgrade = $finalgrade;
+                        $rawmax = $gmax;
                     }
 
-                    // Determine course cell pass / fail / completion status.
                     if ($iscompleted) {
                         $status = 'completed';
-                        $badgeclass = 'badge-completed';
-                        $badgecolor = $colors['grade_excellent'];
                     } else if ($passmark > 0 && $finalgrade >= $passmark) {
                         $status = 'passed';
-                        $badgeclass = 'badge-passed';
-                        $badgecolor = $colors['grade_good'];
                     } else if ($passmark > 0 && $finalgrade < $passmark) {
                         $status = 'failed';
-                        $badgeclass = 'badge-failed';
-                        $badgecolor = $colors['grade_fail'];
                     } else {
                         $status = 'inprogress';
-                        $badgeclass = 'badge-inprogress';
-                        $badgecolor = $colors['grade_pass'];
                     }
                 } else if ($iscompleted) {
                     $status = 'completed';
-                    $badgeclass = 'badge-completed';
-                    $badgecolor = $colors['grade_excellent'];
-                    $percentageformatted = '100%';
                 } else if ($isenrolled) {
                     $status = 'inprogress';
-                    $badgeclass = 'badge-inprogress';
-                    $badgecolor = $colors['grade_pass'];
-                    $percentageformatted = get_string('status_inprogress', 'report_programreport');
+                }
+
+                $cells[$cid] = (object)[
+                    'courseid' => $cid,
+                    'coursename' => $course->fullname,
+                    'status' => $status,
+                    'percentage' => $percentage,
+                    'rawgrade' => $rawgrade,
+                    'rawmax' => $rawmax,
+                    'passmark' => $passmark,
+                    'has_grade' => $hasgrade,
+                    'is_enrolled' => $isenrolled,
+                    'is_completed' => $iscompleted,
+                    'completedtime' => $completedtime,
+                    'is_scale' => $isscale,
+                    'scalegradelabel' => $scalegradelabel,
+                    'scalepasslabel' => $scalepasslabel,
+                ];
+            }
+
+            $progavg = $gradedcoursescount > 0 ? round($percentagesum / $gradedcoursescount, 1) : null;
+
+            if ($totalcourserequired > 0 && $completedcount === $totalcourserequired) {
+                $progstatus = 'completed';
+            } else if ($completedcount > 0 || $gradedcoursescount > 0 || $hasanyenrolment) {
+                $progstatus = 'inprogress';
+            } else {
+                $progstatus = 'notstarted';
+            }
+
+            $row = (object)[
+                'userid' => $uid,
+                'fullname' => $userfullname,
+                'idnumber' => $idnum,
+                'email' => $email,
+                'courses' => $cells,
+                'completed_count' => $completedcount,
+                'total_courses_count' => $totalcourserequired,
+                'prog_avg' => $progavg,
+                'prog_status' => $progstatus,
+            ];
+
+            $allrows[] = $row;
+
+            // Apply cohort/group, search, and status filters.
+            if ($allowedusermap !== null && !isset($allowedusermap[$uid])) {
+                continue;
+            }
+            if ($searchneedle !== '') {
+                $haystack = core_text::strtolower($userfullname . ' ' . $email . ' ' . $idnum);
+                if (strpos($haystack, $searchneedle) === false) {
+                    continue;
+                }
+            }
+            if ($this->statusfilter !== 'all' && $this->statusfilter !== $progstatus) {
+                continue;
+            }
+
+            $filteredrows[] = $row;
+        }
+
+        $this->allnumericrows = $allrows;
+        $this->filterednumericrows = $filteredrows;
+    }
+
+    /**
+     * Stage 2: Hydrate formatted display cells, localized tooltips, and URLs for a row slice.
+     *
+     * @param array<stdClass> $numericrows Lightweight rows from build_numeric_rows().
+     * @return array<stdClass> Display-ready rows for templates and exporters.
+     */
+    protected function hydrate_student_rows(array $numericrows): array {
+        if (empty($numericrows)) {
+            return [];
+        }
+
+        $hasstudentgradesplugin = (\core_component::get_plugin_directory('report', 'studentgrades') !== null);
+        $canviewoverview = has_capability('moodle/grade:viewall', \context_system::instance());
+        $colors = self::get_color_settings();
+        $dateformat = get_string('strftimedatetimeshort', 'langconfig');
+        $inprogstr = get_string('status_inprogress', 'report_programreport');
+
+        $statuslabels = [
+            'completed' => get_string('status_completed', 'report_programreport'),
+            'passed' => get_string('status_passed', 'report_programreport'),
+            'failed' => get_string('status_failed', 'report_programreport'),
+            'inprogress' => $inprogstr,
+            'notenrolled' => get_string('status_notenrolled', 'report_programreport'),
+            'notstarted' => get_string('status_notstarted', 'report_programreport'),
+        ];
+
+        $badgeclasses = [
+            'completed' => 'badge-completed',
+            'passed' => 'badge-passed',
+            'failed' => 'badge-failed',
+            'inprogress' => 'badge-inprogress',
+            'notenrolled' => 'badge-notenrolled',
+        ];
+
+        $badgecolors = [
+            'completed' => $colors['grade_excellent'],
+            'passed' => $colors['grade_good'],
+            'failed' => $colors['grade_fail'],
+            'inprogress' => $colors['grade_pass'],
+            'notenrolled' => '#e9ecef',
+        ];
+
+        $hydrated = [];
+        foreach ($numericrows as $row) {
+            $uid = (int)$row->userid;
+
+            if ($hasstudentgradesplugin) {
+                $urlparams = [
+                    'userid' => $uid,
+                    'program' => $this->programkey,
+                ];
+                if ($this->returnurl !== null) {
+                    $urlparams['returnurl'] = $this->returnurl->out(false);
+                }
+                $studenturl = new moodle_url('/report/studentgrades/index.php', $urlparams);
+            } else if ($canviewoverview) {
+                $studenturl = new moodle_url('/grade/report/overview/index.php', ['userid' => $uid]);
+            } else {
+                $studenturl = new moodle_url('/user/profile.php', ['id' => $uid]);
+            }
+
+            $cells = [];
+            foreach ($row->courses as $nc) {
+                $cid = (int)$nc->courseid;
+                $completeddate = $nc->completedtime > 0 ? userdate($nc->completedtime, $dateformat) : '';
+                $rawmaxformatted = format_float($nc->rawmax, 2);
+                $passmarkformatted = $nc->passmark > 0 ? format_float($nc->passmark, 2) : '-';
+                $rawgradeformatted = $nc->rawgrade !== null ? format_float($nc->rawgrade, 2) : '-';
+
+                if ($nc->is_scale) {
+                    $percentageformatted = $nc->scalegradelabel;
+                    $tooltip = get_string('scalegradeitemdetails', 'report_programreport', (object)[
+                        'scalevalue' => $nc->scalegradelabel,
+                        'gradepass' => $nc->scalepasslabel,
+                    ]);
                 } else {
-                    $status = 'notenrolled';
-                    $badgeclass = 'badge-notenrolled';
-                    $badgecolor = '#e9ecef';
-                    $percentageformatted = '-';
+                    if ($nc->percentage !== null) {
+                        $percentageformatted = number_format($nc->percentage, 1) . '%';
+                    } else if ($nc->is_completed) {
+                        $percentageformatted = '100%';
+                    } else if ($nc->is_enrolled) {
+                        $percentageformatted = $inprogstr;
+                    } else {
+                        $percentageformatted = '-';
+                    }
+                    $tooltip = get_string('gradeitemdetails', 'report_programreport', (object)[
+                        'rawgrade' => $rawgradeformatted,
+                        'rawgrademax' => $rawmaxformatted,
+                        'gradepass' => $passmarkformatted,
+                    ]);
+                }
+
+                if ($completeddate !== '') {
+                    $tooltip .= ' | ' . get_string('completedon', 'report_programreport', $completeddate);
                 }
 
                 $graderurl = new moodle_url('/grade/report/user/index.php', [
@@ -461,116 +688,174 @@ class matrix_builder {
                     'userid' => $uid,
                 ]);
 
-                // Tooltip info string.
-                if ($isscale) {
-                    $a = (object)[
-                        'scalevalue' => $scalegradelabel,
-                        'gradepass' => $scalepasslabel,
-                    ];
-                    $tooltip = get_string('scalegradeitemdetails', 'report_programreport', $a);
-                } else {
-                    $a = (object)[
-                        'rawgrade' => $rawgradeformatted,
-                        'rawgrademax' => $rawmaxformatted,
-                        'gradepass' => $passmarkformatted,
-                    ];
-                    $tooltip = get_string('gradeitemdetails', 'report_programreport', $a);
-                }
-                if (!empty($completeddate)) {
-                    $tooltip .= ' | ' . get_string('completedon', 'report_programreport', $completeddate);
-                }
-
                 $cells[] = (object)[
                     'courseid' => $cid,
-                    'coursename' => $course->fullname,
-                    'status' => $status,
-                    'status_label' => get_string('status_' . $status, 'report_programreport'),
-                    'badge_class' => $badgeclass,
-                    'badge_color' => $badgecolor,
-                    'percentage' => $percentage,
+                    'coursename' => $nc->coursename,
+                    'status' => $nc->status,
+                    'status_label' => $statuslabels[$nc->status] ?? $nc->status,
+                    'badge_class' => $badgeclasses[$nc->status] ?? 'badge-notenrolled',
+                    'badge_color' => $badgecolors[$nc->status] ?? '#e9ecef',
+                    'percentage' => $nc->percentage,
                     'percentage_formatted' => $percentageformatted,
                     'raw_grade' => $rawgradeformatted,
                     'raw_max' => $rawmaxformatted,
                     'pass_mark' => $passmarkformatted,
-                    'has_grade' => $hasgrade,
-                    'is_enrolled' => $isenrolled,
-                    'is_completed' => $iscompleted,
+                    'has_grade' => $nc->has_grade,
+                    'is_scale' => $nc->is_scale,
+                    'is_enrolled' => $nc->is_enrolled,
+                    'is_completed' => $nc->is_completed,
                     'completed_date' => $completeddate,
                     'tooltip' => $tooltip,
                     'grader_url' => $graderurl->out(false),
                 ];
             }
 
-            // Student program summary.
-            $progavg = $gradedcoursescount > 0 ? round($percentagesum / $gradedcoursescount, 1) : null;
-            $progavgformatted = $progavg !== null ? number_format($progavg, 1) . '%' : '-';
-
-            // Student program status.
-            if ($totalcourserequired > 0 && $completedcount === $totalcourserequired) {
-                $progstatus = 'completed';
-                $progstatuslabel = get_string('status_completed', 'report_programreport');
-                $progstatusbadge = 'badge-completed';
-                $progstatuscolor = $colors['grade_excellent'];
-            } else if ($completedcount > 0 || $gradedcoursescount > 0 || $hasanyenrolment) {
-                $progstatus = 'inprogress';
-                $progstatuslabel = get_string('status_inprogress', 'report_programreport');
-                $progstatusbadge = 'badge-inprogress';
-                $progstatuscolor = $colors['grade_pass'];
+            $progavgformatted = $row->prog_avg !== null ? number_format($row->prog_avg, 1) . '%' : '-';
+            if ($row->prog_status === 'completed') {
+                $progbadge = 'badge-completed';
+                $progcolor = $colors['grade_excellent'];
+            } else if ($row->prog_status === 'inprogress') {
+                $progbadge = 'badge-inprogress';
+                $progcolor = $colors['grade_pass'];
             } else {
-                $progstatus = 'notstarted';
-                $progstatuslabel = get_string('status_notstarted', 'report_programreport');
-                $progstatusbadge = 'badge-notstarted';
-                $progstatuscolor = '#6c757d';
+                $progbadge = 'badge-notstarted';
+                $progcolor = '#6c757d';
             }
 
-            $idnum = $user->idnumber ?? '';
-            $email = $user->email ?? '';
-
-            $row = (object)[
+            $hydrated[] = (object)[
                 'userid' => $uid,
-                'fullname' => $userfullname,
-                'idnumber' => $idnum,
-                'email' => $email,
+                'fullname' => $row->fullname,
+                'idnumber' => $row->idnumber,
+                'email' => $row->email,
                 'student_url' => $studenturl->out(false),
                 'courses' => $cells,
-                'completed_count' => $completedcount,
-                'total_courses_count' => $totalcourserequired,
-                'completed_ratio' => "{$completedcount} / {$totalcourserequired}",
-                'prog_avg' => $progavg,
+                'completed_count' => $row->completed_count,
+                'total_courses_count' => $row->total_courses_count,
+                'completed_ratio' => "{$row->completed_count} / {$row->total_courses_count}",
+                'prog_avg' => $row->prog_avg,
                 'prog_avg_formatted' => $progavgformatted,
-                'prog_status' => $progstatus,
-                'prog_status_label' => $progstatuslabel,
-                'prog_status_badge' => $progstatusbadge,
-                'prog_status_color' => $progstatuscolor,
+                'prog_status' => $row->prog_status,
+                'prog_status_label' => $statuslabels[$row->prog_status] ?? $row->prog_status,
+                'prog_status_badge' => $progbadge,
+                'prog_status_color' => $progcolor,
             ];
-
-            $allrows[] = $row;
-
-            // Apply search filter and status filter for display rows.
-            $matchessearch = true;
-            if ($searchneedle !== '') {
-                $haystack = core_text::strtolower($userfullname . ' ' . $email . ' ' . $idnum);
-                $matchessearch = (strpos($haystack, $searchneedle) !== false);
-            }
-            $matchesstatus = ($this->statusfilter === 'all' || $this->statusfilter === $progstatus);
-
-            if ($matchessearch && $matchesstatus) {
-                $filteredrows[] = $row;
-            }
         }
 
-        $this->allstudentrows = $allrows;
-        $this->filteredstudentrows = $filteredrows;
+        return $hydrated;
+    }
+
+    /**
+     * Sort lightweight or hydrated student rows server-side with null values placed last.
+     *
+     * @param array<stdClass> $rows Student matrix rows.
+     * @param string $sort Sort column ('name', 'idnumber', 'completed', 'avg', or 'course_<id>').
+     * @param string $dir Sort direction ('asc' or 'desc').
+     * @return array<stdClass> Sorted rows.
+     */
+    public static function sort_rows(array $rows, string $sort = 'name', string $dir = 'asc'): array {
+        if (count($rows) <= 1) {
+            return $rows;
+        }
+
+        $desc = (strtolower($dir) === 'desc');
+        $courseid = 0;
+        if (preg_match('/^course_(\d+)$/', $sort, $matches)) {
+            $courseid = (int)$matches[1];
+        }
+
+        $sorted = array_values($rows);
+        usort($sorted, function ($a, $b) use ($sort, $desc, $courseid) {
+            $cmp = 0;
+
+            if ($courseid > 0) {
+                $cella = $a->courses[$courseid] ?? null;
+                $cellb = $b->courses[$courseid] ?? null;
+                if ($cella === null) {
+                    foreach ($a->courses as $c) {
+                        if ((int)$c->courseid === $courseid) {
+                            $cella = $c;
+                            break;
+                        }
+                    }
+                }
+                if ($cellb === null) {
+                    foreach ($b->courses as $c) {
+                        if ((int)$c->courseid === $courseid) {
+                            $cellb = $c;
+                            break;
+                        }
+                    }
+                }
+
+                $vala = $cella ? $cella->percentage : null;
+                $valb = $cellb ? $cellb->percentage : null;
+                if ($vala === null && $valb !== null) {
+                    return 1;
+                }
+                if ($valb === null && $vala !== null) {
+                    return -1;
+                }
+                if ($vala !== null && $valb !== null) {
+                    $cmp = $vala <=> $valb;
+                    if ($desc) {
+                        $cmp = -$cmp;
+                    }
+                }
+            } else if ($sort === 'avg') {
+                $vala = $a->prog_avg;
+                $valb = $b->prog_avg;
+                if ($vala === null && $valb !== null) {
+                    return 1;
+                }
+                if ($valb === null && $vala !== null) {
+                    return -1;
+                }
+                if ($vala !== null && $valb !== null) {
+                    $cmp = $vala <=> $valb;
+                    if ($desc) {
+                        $cmp = -$cmp;
+                    }
+                }
+            } else if ($sort === 'completed') {
+                $cmp = (int)$a->completed_count <=> (int)$b->completed_count;
+                if ($desc) {
+                    $cmp = -$cmp;
+                }
+            } else if ($sort === 'idnumber') {
+                $cmp = strnatcasecmp((string)($a->idnumber ?? ''), (string)($b->idnumber ?? ''));
+                if ($desc) {
+                    $cmp = -$cmp;
+                }
+            } else {
+                $cmp = strcasecmp((string)$a->fullname, (string)$b->fullname);
+                if ($desc) {
+                    $cmp = -$cmp;
+                }
+            }
+
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+
+            $namecmp = strcasecmp((string)$a->fullname, (string)$b->fullname);
+            if ($namecmp !== 0) {
+                return $namecmp;
+            }
+            return (int)$a->userid <=> (int)$b->userid;
+        });
+
+        return $sorted;
     }
 
     /**
      * Compute cohort KPIs from the full cohort and course column stats from filtered rows.
      */
     protected function compute_aggregates(): void {
-        $isfiltered = ($this->search !== '' || $this->statusfilter !== 'all');
+        $isfiltered = ($this->search !== '' || $this->statusfilter !== 'all' ||
+            $this->cohortid > 0 || $this->groupname !== '');
         $summary = self::calculate_aggregates_from_rows(
-            $this->allstudentrows,
-            $this->filteredstudentrows,
+            $this->allnumericrows,
+            $this->filterednumericrows,
             $this->courses,
             $isfiltered
         );
@@ -584,7 +869,7 @@ class matrix_builder {
      * @param array $allrows All students in the program (used for top cohort KPIs).
      * @param array $filteredrows Active filtered student subset (used for column footer stats).
      * @param array $courses Program course records.
-     * @param bool $isfiltered Whether search or status filters are currently active.
+     * @param bool $isfiltered Whether search or filters are currently active.
      * @return array{kpis: array, coursestats: array}
      */
     public static function calculate_aggregates_from_rows(
@@ -701,7 +986,9 @@ class matrix_builder {
             $coursestats[] = (object)[
                 'courseid' => $cid,
                 'coursename' => $stat['coursename'],
+                'average' => $cavg,
                 'average_formatted' => $cavg !== null ? number_format($cavg, 1) . '%' : '-',
+                'pass_rate' => $passrate,
                 'pass_rate_formatted' => $passrate !== null ? number_format($passrate, 1) . '%' : '-',
                 'pass_rate_tooltip' => $tooltip,
                 'passed_count' => $stat['passed_count'],
@@ -722,8 +1009,8 @@ class matrix_builder {
      */
     protected function init_empty_state(): void {
         $this->courses = [];
-        $this->allstudentrows = [];
-        $this->filteredstudentrows = [];
+        $this->allnumericrows = [];
+        $this->filterednumericrows = [];
         $this->coursestats = [];
         $this->kpimetrics = [
             'total_students' => 0,
@@ -757,27 +1044,28 @@ class matrix_builder {
     }
 
     /**
-     * Get all filtered student rows (for exports or pagination).
+     * Get all filtered student rows hydrated for exports.
      *
      * @return array
      */
     public function get_filtered_student_rows(): array {
         $this->calculate();
-        return $this->filteredstudentrows;
+        return $this->hydrate_student_rows($this->filterednumericrows);
     }
 
     /**
-     * Get paged slice of student rows for web display.
+     * Get paged slice of student rows lazily hydrated strictly for web display.
      *
      * @return array
      */
     public function get_paged_student_rows(): array {
         $this->calculate();
         if ($this->perpage <= 0) {
-            return $this->filteredstudentrows;
+            return $this->hydrate_student_rows($this->filterednumericrows);
         }
         $offset = $this->page * $this->perpage;
-        return array_slice($this->filteredstudentrows, $offset, $this->perpage);
+        $slice = array_slice($this->filterednumericrows, $offset, $this->perpage);
+        return $this->hydrate_student_rows($slice);
     }
 
     /**
@@ -808,7 +1096,7 @@ class matrix_builder {
      */
     public function get_pagination(moodle_url $baseurl): stdClass {
         $this->calculate();
-        $total = count($this->filteredstudentrows);
+        $total = count($this->filterednumericrows);
         $perpage = $this->perpage;
         $currentpage = $this->page;
 

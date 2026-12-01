@@ -31,8 +31,8 @@ $string['privacy:metadata:preference:lastprogram'] = 'Stores the key of the last
 
 // General & Navigation.
 $string['selectprogram'] = 'Select Program';
-$string['selectprogram_help'] = 'Choose an academic program from Open LMS Programs or MuTMS Programs to display the complete student-by-course matrix report.';
-$string['noprogramsfound'] = 'No active academic programs found. Please ensure that Open LMS Programs (enrol_programs) or MuTMS Programs (tool_muprog) are installed and configured with programs.';
+$string['selectprogram_help'] = 'Choose an academic program or course category from Open LMS Programs, MuTMS Programs, or Course Categories to display the complete student-by-course matrix report.';
+$string['noprogramsfound'] = 'No active academic programs or accessible course categories found. Please ensure that Open LMS Programs (enrol_programs), MuTMS Programs (tool_muprog), or Course Category mode are enabled and configured.';
 $string['noprogramselected'] = 'Please select an academic program from the dropdown above to view the matrix report.';
 $string['nostudentsinprogram'] = 'No students match the current selection or are allocated to this program.';
 $string['nocoursesinprogram'] = 'No courses have been configured in this program\'s curriculum sequence.';
@@ -56,6 +56,18 @@ $string['perpage'] = 'Per page';
 $string['all'] = 'All';
 $string['filter_button'] = 'Apply Filters';
 $string['reset_filters'] = 'Reset filters';
+$string['filter_cohort'] = 'Cohort';
+$string['filter_cohort_all'] = 'All Cohorts';
+$string['filter_group'] = 'Group';
+$string['filter_group_all'] = 'All Groups';
+$string['program_search_placeholder'] = 'Search programs or categories...';
+$string['program_search_noresults'] = 'No matching programs or categories found';
+$string['source_enrol_programs'] = 'Open LMS Programs';
+$string['source_tool_muprog'] = 'MuTMS Programs';
+$string['source_category'] = 'Course Categories';
+$string['sortby'] = 'Sort by {$a}';
+$string['sort_asc'] = 'Ascending';
+$string['sort_desc'] = 'Descending';
 
 // Table Columns & Data.
 $string['student'] = 'Student';
@@ -122,3 +134,13 @@ $string['gradepasscolor'] = 'In Progress Status Color';
 $string['gradepasscolordesc'] = 'Badge color for active enrolled courses still in progress.';
 $string['gradefailcolor'] = 'Failed Status Color';
 $string['gradefailcolordesc'] = 'Badge color for courses below the configured passing grade.';
+
+// Course Category Mode Settings.
+$string['categorysettings'] = 'Course Category Mode Settings';
+$string['categorysettingsdesc'] = 'Configure whether standard Moodle course categories appear alongside academic programs as selectable report scopes.';
+$string['enablecategories'] = 'Enable Course Categories';
+$string['enablecategoriesdesc'] = 'When enabled, visible Moodle course categories containing courses can be selected as a fallback curriculum scope.';
+$string['includesubcategories'] = 'Include Subcategories';
+$string['includesubcategoriesdesc'] = 'Include courses located inside nested child categories when a parent category is selected.';
+$string['maxcategorycourses'] = 'Maximum Courses per Category';
+$string['maxcategorycoursesdesc'] = 'Cap the maximum number of courses loaded for a single category matrix (0 = unlimited). Helps prevent huge matrix rendering.';

@@ -31,8 +31,8 @@ $string['privacy:metadata:preference:lastprogram'] = 'يحفظ معرّف آخر
 
 // General & Navigation.
 $string['selectprogram'] = 'اختر البرنامج';
-$string['selectprogram_help'] = 'اختر برنامجاً أكاديمياً من Open LMS Programs أو MuTMS Programs لعرض مصفوفة أداء الطلاب عبر المقررات.';
-$string['noprogramsfound'] = 'لم يتم العثور على برامج أكاديمية نشطة. يرجى التأكد من تثبيت وتهيئة إضافة البرامج (enrol_programs أو tool_muprog).';
+$string['selectprogram_help'] = 'اختر برنامجاً أكاديمياً أو تصنيف مقررات من Open LMS Programs أو MuTMS Programs أو تصنيفات المقررات لعرض مصفوفة أداء الطلاب عبر المقررات.';
+$string['noprogramsfound'] = 'لم يتم العثور على برامج أكاديمية نشطة أو تصنيفات مقررات متاحة. يرجى التأكد من تفعيل وتهيئة إضافة البرامج (enrol_programs أو tool_muprog) أو وضع تصنيفات المقررات.';
 $string['noprogramselected'] = 'يرجى اختيار برنامج أكاديمي من القائمة أعلاه لعرض تقرير المصفوفة.';
 $string['nostudentsinprogram'] = 'لا يوجد طلاب يطابقون معايير البحث الحالية أو مسجلون في هذا البرنامج.';
 $string['nocoursesinprogram'] = 'لم يتم ربط أي مقررات دراسية ضمن تسلسل هذا البرنامج حتى الآن.';
@@ -56,6 +56,18 @@ $string['perpage'] = 'لكل صفحة';
 $string['all'] = 'الكل';
 $string['filter_button'] = 'تطبيق التصفية';
 $string['reset_filters'] = 'إعادة تعيين الفلاتر';
+$string['filter_cohort'] = 'الفوج';
+$string['filter_cohort_all'] = 'جميع الأفواج';
+$string['filter_group'] = 'المجموعة';
+$string['filter_group_all'] = 'جميع المجموعات';
+$string['program_search_placeholder'] = 'ابحث عن برنامج أو تصنيف...';
+$string['program_search_noresults'] = 'لم يتم العثور على برامج أو تصنيفات مطابقة';
+$string['source_enrol_programs'] = 'برامج Open LMS';
+$string['source_tool_muprog'] = 'برامج MuTMS';
+$string['source_category'] = 'تصنيفات المقررات';
+$string['sortby'] = 'الفرز حسب {$a}';
+$string['sort_asc'] = 'تصاعدي';
+$string['sort_desc'] = 'تنازلي';
 
 // Table Columns & Data.
 $string['student'] = 'الطالب';
@@ -122,3 +134,13 @@ $string['gradepasscolor'] = 'لون حالة قيد التقدم';
 $string['gradepasscolordesc'] = 'لون شارة المقررات النشطة التي ما زالت قيد الدراسة.';
 $string['gradefailcolor'] = 'لون حالة راسب';
 $string['gradefailcolordesc'] = 'لون شارة المقررات التي تقل عن درجة النجاح المعتمدة.';
+
+// Course Category Mode Settings.
+$string['categorysettings'] = 'إعدادات وضع تصنيفات المقررات';
+$string['categorysettingsdesc'] = 'تهيئة ما إذا كانت تصنيفات المقررات القياسية في مودل تظهر بجانب البرامج الأكاديمية كنطاقات تقرير قابلة للاختيار.';
+$string['enablecategories'] = 'تفعيل تصنيفات المقررات';
+$string['enablecategoriesdesc'] = 'عند التفعيل، يمكن اختيار تصنيفات المقررات المرئية التي تحتوي على مقررات كنطاق منهج بديل.';
+$string['includesubcategories'] = 'تضمين التصنيفات الفرعية';
+$string['includesubcategoriesdesc'] = 'تضمين المقررات الموجودة داخل التصنيفات الفرعية عند اختيار تصنيف رئيسي.';
+$string['maxcategorycourses'] = 'الحد الأقصى للمقررات في التصنيف';
+$string['maxcategorycoursesdesc'] = 'تحديد الحد الأقصى لعدد المقررات المحمّلة في مصفوفة تصنيف واحد (0 = بلا حد) لتجنب تضخم عرض المصفوفة.';

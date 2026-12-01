@@ -47,4 +47,18 @@ final class exporter_test extends \basic_testcase {
         $this->assertSame('Ahmad Al-Mansoor', exporter::sanitize_csv_cell('Ahmad Al-Mansoor'));
         $this->assertSame('85.5%', exporter::sanitize_csv_cell('85.5%'));
     }
+
+    /**
+     * Verify zero-indexed Excel column letters convert accurately past Z and ZZ.
+     *
+     * @return void
+     */
+    public function test_excel_col_letter(): void {
+        $this->assertSame('A', exporter::excel_col_letter(0));
+        $this->assertSame('Z', exporter::excel_col_letter(25));
+        $this->assertSame('AA', exporter::excel_col_letter(26));
+        $this->assertSame('AB', exporter::excel_col_letter(27));
+        $this->assertSame('ZZ', exporter::excel_col_letter(701));
+        $this->assertSame('AAA', exporter::excel_col_letter(702));
+    }
 }
